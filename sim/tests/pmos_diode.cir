@@ -1,0 +1,12 @@
+diode-connected pmos from 3 V into 10k to ground: the mirror image of nmos_diode
+* vsg = 3 - v, same equation as nmos_diode, so v = 2.3 - u with u = (sqrt(47) - 1)/10
+* drain current is negative: it flows out of the drain
+* expect v(2) 1.71443453995989559
+* expect @m1[id] -1.7144345399598955e-4
+* expect @m1[gm] 5.8556546004010441e-4
+VDD 1 0 3
+M1 2 2 1 1 p1 W=10u L=1u
+R1 2 0 10k
+.model p1 pmos vto=-0.7 kp=100u
+.op
+.end

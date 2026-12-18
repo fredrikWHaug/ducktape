@@ -1,0 +1,15 @@
+common-source stage, 10k load, channel-length modulation
+* beta = 1 mA/V^2, vov = 0.3 V, saturated: 45u (1 + 0.02 v) = (3 - v)/10k, v = 2.55e-4 / 1.009e-4
+* gm = beta vov (1 + lambda v), gds = beta/2 vov^2 lambda
+* small-signal gain -gm / (1/10k + gds) = -3.1235235703; checked directly once .ac exists (#3)
+* expect v(3) 2.52725470763131814
+* expect @m1[id] 4.727452923686818e-5
+* expect @m1[gm] 3.151635282457879e-4
+* expect @m1[gds] 9e-7
+VDD 1 0 3
+VG 2 0 1
+RD 1 3 10k
+M1 3 2 0 0 n1 W=10u L=1u
+.model n1 nmos vto=0.7 kp=100u lambda=0.02
+.op
+.end

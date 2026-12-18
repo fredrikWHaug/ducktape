@@ -1,0 +1,13 @@
+diode-connected nmos from 3 V through 10k
+* beta = kp w/l = 1 mA/V^2, saturated: beta/2 (v - 0.7)^2 = (3 - v)/10k
+* with u = v - 0.7: 5 u^2 + u - 2.3 = 0, u = (sqrt(47) - 1)/10
+* expect v(2) 1.28556546004010441
+* expect @m1[id] 1.7144345399598955e-4
+* expect @m1[gm] 5.8556546004010441e-4
+* expect @m1[gds] 0
+VDD 1 0 3
+R1 1 2 10k
+M1 2 2 0 0 n1 W=10u L=1u
+.model n1 nmos (level=1 vto=0.7 kp=100u)
+.op
+.end
