@@ -1,7 +1,10 @@
 /*
- * sim: DC operating point by modified nodal analysis and Newton iteration.
+ * sim: DC operating point and DC sweep by modified nodal analysis and Newton iteration.
  *
- * netlist -> parse -> [stamp linearised circuit at x -> solve -> x]* -> node voltages, currents, device op
+ * netlist -> parse -> [stamp linearised circuit at x -> solve -> x]* -> CSV row, once per sweep point
+ *
+ * Output is CSV: a header of column names, then one row for .op or one row per .dc point.
+ * Columns: [sweep source,] v(node)..., i(vsource)..., @m[id], @m[gm], @m[gds]...
  *
  * Unknowns x = [v(1) .. v(n), i(V_1) .. i(V_m)]. Ground (node 0) is not an unknown.
  * Row r < n is KCL at node r+1: sum of currents leaving the node = 0.
@@ -49,6 +52,13 @@ static int nnodes = 1;
 
 static double *A, *b;   /* N x N row-major, and right-hand side */
 static int N;
+
+/* .dc src start stop step. With a sweep there is no separate operating point. */
+static struct {
+	char src[NAMELEN];   /* empty: no sweep */
+	double start, stop, step;
+	Elem *e;
+} dc;
 
 static void die(const char *fmt, ...)
 {
@@ -186,13 +196,23 @@ static void parse(FILE *f)
 			continue;
 		if (!strcmp(tok[0], ".end"))
 			break;
-		if (!strcmp(tok[0], ".model"))
+		if (!strcmp(tok[0], ".model")) {
 			model(tok, nt);
-		else if (tok[0][0] != '.')   /* .op is the only analysis */
+		} else if (!strcmp(tok[0], ".dc")) {
+			if (nt < 5)
+				die(".dc: expected source start stop step");
+			snprintf(dc.src, NAMELEN, "%s", tok[1]);
+			dc.start = value(tok[2]);
+			dc.stop = value(tok[3]);
+			dc.step = value(tok[4]);
+		} else if (tok[0][0] != '.') {   /* other dot lines, such as .op, need nothing */
 			element(tok, nt);
+		}
 	}
 	for (int k = 0; k < nelems; k++) {
 		Elem *e = &elems[k];
+		if ((e->name[0] == 'v' || e->name[0] == 'i') && !strcmp(e->name, dc.src))
+			dc.e = e;
 		if (e->name[0] != 'm')
 			continue;
 		for (e->mod = 0; e->mod < nmodels && strcmp(models[e->mod].name, e->model); e->mod++)
@@ -200,6 +220,8 @@ static void parse(FILE *f)
 		if (e->mod == nmodels)
 			die("%s: no model %s", e->name, e->model);
 	}
+	if (dc.src[0] && !dc.e)
+		die(".dc: no voltage or current source %s", dc.src);
 }
 
 /* Add v at (row i, column j). */
@@ -354,22 +376,9 @@ static int solve(int n, double *A, double *b)
 	return 0;
 }
 
-int main(int argc, char **argv)
+/* Newton iteration from x. On return x is the solution and devices hold their op at x. */
+static void newton(double *x)
 {
-	FILE *f = argc > 1 ? fopen(argv[1], "r") : stdin;
-
-	if (!f)
-		die("cannot open %s", argv[1]);
-	parse(f);
-
-	int n = nnodes - 1, m = 0;
-	for (int k = 0; k < nelems; k++)
-		m += elems[k].name[0] == 'v';
-	N = n + m;
-	A = malloc((size_t)N * N * sizeof *A);
-	b = malloc(N * sizeof *b);
-	double *x = calloc(N, sizeof *x);   /* Newton starts from all zeros */
-
 	for (int it = 0;; it++) {
 		if (it == MAXITER)
 			die("no convergence after %d Newton iterations", MAXITER);
@@ -384,18 +393,87 @@ int main(int argc, char **argv)
 		if (done)
 			break;
 	}
-	load(x);   /* device operating points at the solution */
+	load(x);
+}
 
-	for (int i = 0; i < n; i++)
-		printf("v(%s),%.15g\n", nodes[i + 1], x[i]);
-	for (int k = 0, br = n; k < nelems; k++)
-		if (elems[k].name[0] == 'v')
-			printf("i(%s),%.15g\n", elems[k].name, x[br++]);
+static const char *sep;   /* "" before a row's first cell, "," after */
+
+static void cell(const char *name, double v, const double *x)
+{
+	fputs(sep, stdout);
+	if (x)
+		printf("%.15g", v);
+	else
+		fputs(name, stdout);
+	sep = ",";
+}
+
+/* One CSV row: the column names when x is NULL, else the values at x. */
+static void row(const double *x)
+{
+	char s[NAMELEN + 8];
+
+	sep = "";
+	if (dc.e)
+		cell(dc.e->name, dc.e->val, x);
+	for (int i = 1; i < nnodes; i++) {
+		snprintf(s, sizeof s, "v(%s)", nodes[i]);
+		cell(s, x ? x[i - 1] : 0, x);
+	}
+	for (int k = 0, br = nnodes - 1; k < nelems; k++) {
+		if (elems[k].name[0] != 'v')
+			continue;
+		snprintf(s, sizeof s, "i(%s)", elems[k].name);
+		cell(s, x ? x[br] : 0, x);
+		br++;
+	}
 	for (int k = 0; k < nelems; k++) {
 		Elem *e = &elems[k];
-		if (e->name[0] == 'm')
-			printf("@%s[id],%.15g\n@%s[gm],%.15g\n@%s[gds],%.15g\n",
-			       e->name, e->id, e->name, e->gm, e->name, e->gds);
+		if (e->name[0] != 'm')
+			continue;
+		snprintf(s, sizeof s, "@%s[id]", e->name);
+		cell(s, e->id, x);
+		snprintf(s, sizeof s, "@%s[gm]", e->name);
+		cell(s, e->gm, x);
+		snprintf(s, sizeof s, "@%s[gds]", e->name);
+		cell(s, e->gds, x);
+	}
+	putchar('\n');
+}
+
+int main(int argc, char **argv)
+{
+	FILE *f = argc > 1 ? fopen(argv[1], "r") : stdin;
+
+	if (!f)
+		die("cannot open %s", argv[1]);
+	parse(f);
+
+	int m = 0;
+	for (int k = 0; k < nelems; k++)
+		m += elems[k].name[0] == 'v';
+	N = nnodes - 1 + m;
+	A = malloc((size_t)N * N * sizeof *A);
+	b = malloc(N * sizeof *b);
+	double *x = calloc(N, sizeof *x);   /* Newton starts from all zeros */
+
+	if (!dc.e) {
+		newton(x);
+		row(NULL);
+		row(x);
+		return 0;
+	}
+	if (dc.step == 0)
+		die(".dc: zero step");
+	/* The small margin keeps stop as the last point despite rounding in (stop - start) / step. */
+	int npts = (int)floor((dc.stop - dc.start) / dc.step + 1e-9) + 1;
+	if (npts < 1)
+		die(".dc: step points away from stop");
+	row(NULL);
+	for (int k = 0; k < npts; k++) {
+		dc.e->val = dc.start + k * dc.step;   /* not accumulated, so error does not grow along the sweep */
+		newton(x);   /* each point starts from the previous point's solution */
+		row(x);
 	}
 	return 0;
 }

@@ -1,0 +1,8 @@
+current source swept downwards into 2k: v(1) = 2k * i1
+* expect v(1)@1e-3 2
+* expect v(1)@0.5e-3 1
+* expect v(1)@0 0
+I1 0 1 0
+R1 1 0 2k
+.dc I1 1m 0 -0.25m
+.end
