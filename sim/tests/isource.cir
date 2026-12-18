@@ -1,0 +1,6 @@
+current source into a resistor: 1 mA from ground into node 1, through 2k
+* expect v(1) 2
+I1 0 1 1m
+R1 1 0 2k
+.op
+.end

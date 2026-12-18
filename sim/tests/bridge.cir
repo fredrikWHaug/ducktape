@@ -1,0 +1,13 @@
+two sources into one node: (10 - v2)/2k + (4 - v2)/2k = v2/1k gives v2 = 3.5
+* expect v(1) 10
+* expect v(2) 3.5
+* expect v(3) 4
+* expect i(v1) -0.00325
+* expect i(v2) -0.00025
+V1 1 0 DC 10
+V2 3 0 4
+R1 1 2 2k
+R2 2 3 2k
+R3 2 0 1k
+.op
+.end
