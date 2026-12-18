@@ -1,0 +1,9 @@
+voltage divider
+* expect v(1) 10
+* expect v(2) 5
+* expect i(v1) -0.005
+V1 1 0 10
+R1 1 2 1k
+R2 2 0 1k
+.op
+.end
