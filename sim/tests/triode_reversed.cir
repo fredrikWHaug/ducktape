@@ -1,0 +1,14 @@
+nmos in triode, declared with drain and source swapped
+* the device sees node 2 as its drain: beta (2.3 - v/2) v = (1 - v)/10k, so 0.5 v^2 - 2.4 v + 0.1 = 0
+* v = 2.4 - sqrt(5.56); current into the declared drain (ground side) is negative
+* expect v(2) 0.04203477548968081
+* expect @m1[id] -9.579652245103191e-5
+* expect @m1[gm] 4.203477548968081e-5
+* expect @m1[gds] 2.2579652245103192e-3
+VDD 1 0 1
+VG 3 0 3
+R1 1 2 10k
+M1 0 3 2 0 n1 W=10u L=1u
+.model n1 nmos vto=0.7 kp=100u
+.op
+.end

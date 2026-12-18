@@ -1,11 +1,12 @@
 /*
- * sim: DC operating point of a linear R, V, I netlist by modified nodal analysis.
+ * sim: DC operating point by modified nodal analysis and Newton iteration.
  *
- * netlist -> parse -> stamp matrix -> solve -> node voltages, source currents
+ * netlist -> parse -> [stamp linearised circuit at x -> solve -> x]* -> node voltages, currents, device op
  *
  * Unknowns x = [v(1) .. v(n), i(V_1) .. i(V_m)]. Ground (node 0) is not an unknown.
  * Row r < n is KCL at node r+1: sum of currents leaving the node = 0.
  * Row n+k is the branch equation of the k-th voltage source.
+ * Unknown indices are node - 1, so ground is -1; stamp() and rhs() drop it.
  */
 #include <ctype.h>
 #include <math.h>
@@ -15,16 +16,34 @@
 #include <string.h>
 
 #define NAMELEN 64
+#define MAXTOK 64
+#define MAXITER 100
+/* Far tighter than SPICE's 1e-3 so tests can demand 1e-9 against exact answers.
+   Newton converges quadratically, so the extra iterations are few. */
+#define RELTOL 1e-9
+#define ABSTOL 1e-12
 
-/* The element type is name[0]: 'r', 'v' or 'i'. */
 typedef struct {
 	char name[NAMELEN];
-	int p, n;     /* node indices; 0 is ground */
-	double val;   /* ohms, volts or amps */
+	int pol;                  /* +1 nmos, -1 pmos */
+	double vto, kp, lambda;   /* V, A/V^2, 1/V */
+} Model;
+
+/* The element type is name[0]: 'r', 'v', 'i' or 'm'. */
+typedef struct {
+	char name[NAMELEN];
+	int t[3];                 /* terminals. R, V, I: (+, -). M: (d, g, s); the body is not modelled */
+	double val;               /* R, V, I: ohms, volts or amps */
+	double w, l;              /* M: metres */
+	char model[NAMELEN];
+	int mod;                  /* index into models */
+	double id, gm, gds;       /* M at the last load: current into the declared drain, A/V, A/V */
 } Elem;
 
 static Elem *elems;
 static int nelems;
+static Model *models;
+static int nmodels;
 static char (*nodes)[NAMELEN];   /* nodes[0] is ground */
 static int nnodes = 1;
 
@@ -51,7 +70,7 @@ static int node(const char *s)
 		if (!strcmp(nodes[i], s))
 			return i;
 	nodes = realloc(nodes, (nnodes + 1) * sizeof *nodes);
-	strcpy(nodes[nnodes], s);
+	snprintf(nodes[nnodes], NAMELEN, "%s", s);
 	return nnodes++;
 }
 
@@ -76,44 +95,220 @@ static double value(const char *s)
 	return v;
 }
 
-/* SPICE is case-insensitive; everything is lowercased on read. */
+/* .model name nmos|pmos [level=1] [vto=] [kp=] [lambda=] */
+static void model(char **tok, int nt)
+{
+	Model m = {.vto = 0, .kp = 2e-5, .lambda = 0};   /* SPICE level 1 defaults */
+
+	if (nt < 3)
+		die(".model: too few fields");
+	snprintf(m.name, NAMELEN, "%s", tok[1]);
+	if (!strcmp(tok[2], "nmos"))
+		m.pol = 1;
+	else if (!strcmp(tok[2], "pmos"))
+		m.pol = -1;
+	else
+		die("%s: unsupported model type %s", m.name, tok[2]);
+	for (int i = 3; i < nt; i += 2) {
+		if (i + 1 == nt)
+			die("%s: %s has no value", m.name, tok[i]);
+		double v = value(tok[i + 1]);
+		if (!strcmp(tok[i], "vto"))
+			m.vto = v;
+		else if (!strcmp(tok[i], "kp"))
+			m.kp = v;
+		else if (!strcmp(tok[i], "lambda"))
+			m.lambda = v;
+		else if (strcmp(tok[i], "level") || v != 1)
+			die("%s: unsupported parameter %s", m.name, tok[i]);
+	}
+	models = realloc(models, (nmodels + 1) * sizeof *models);
+	models[nmodels++] = m;
+}
+
+static void element(char **tok, int nt)
+{
+	Elem e = {0};
+
+	snprintf(e.name, NAMELEN, "%s", tok[0]);
+	switch (e.name[0]) {
+	case 'r':
+	case 'v':
+	case 'i':
+		if (nt < 4)
+			die("%s: too few fields", e.name);
+		e.t[0] = node(tok[1]);
+		e.t[1] = node(tok[2]);
+		e.val = value(nt >= 5 && !strcmp(tok[3], "dc") ? tok[4] : tok[3]);
+		if (e.name[0] == 'r' && e.val == 0)
+			die("%s: zero resistance", e.name);
+		break;
+	case 'm':   /* m d g s b model [w=] [l=] */
+		if (nt < 6)
+			die("%s: too few fields", e.name);
+		for (int i = 0; i < 3; i++)
+			e.t[i] = node(tok[i + 1]);
+		snprintf(e.model, NAMELEN, "%s", tok[5]);
+		e.w = e.l = 100e-6;   /* SPICE defaults */
+		for (int i = 6; i < nt; i += 2) {
+			if (i + 1 == nt)
+				die("%s: %s has no value", e.name, tok[i]);
+			if (!strcmp(tok[i], "w"))
+				e.w = value(tok[i + 1]);
+			else if (!strcmp(tok[i], "l"))
+				e.l = value(tok[i + 1]);
+			else
+				die("%s: unsupported parameter %s", e.name, tok[i]);
+		}
+		break;
+	default:
+		die("%s: unsupported element", e.name);
+	}
+	elems = realloc(elems, (nelems + 1) * sizeof *elems);
+	elems[nelems++] = e;
+}
+
+/* SPICE is case-insensitive; everything is lowercased on read. '=' and parentheses separate tokens. */
 static void parse(FILE *f)
 {
-	char line[1024], t[5][NAMELEN];
+	const char *sep = " \t\r\n=()";
+	char line[1024], *tok[MAXTOK];
 
 	if (!fgets(line, sizeof line, f))   /* first line is the title, as in SPICE */
 		die("empty netlist");
 	while (fgets(line, sizeof line, f)) {
-		line[strcspn(line, "\n")] = 0;
+		int nt = 0;
 		for (char *c = line; *c; c++)
 			*c = tolower((unsigned char)*c);
-		int nt = sscanf(line, "%63s %63s %63s %63s %63s", t[0], t[1], t[2], t[3], t[4]);
-		if (nt < 1 || t[0][0] == '*')
+		for (char *s = strtok(line, sep); s && nt < MAXTOK; s = strtok(NULL, sep))
+			tok[nt++] = s;
+		if (nt == 0 || tok[0][0] == '*')
 			continue;
-		if (!strcmp(t[0], ".end"))
+		if (!strcmp(tok[0], ".end"))
 			break;
-		if (t[0][0] == '.')
-			continue;   /* .op is the only analysis */
-		if (!strchr("rvi", t[0][0]) || nt < 4)
-			die("cannot read: %s", line);
-
-		Elem e;
-		strcpy(e.name, t[0]);
-		e.p = node(t[1]);
-		e.n = node(t[2]);
-		e.val = value(nt == 5 && !strcmp(t[3], "dc") ? t[4] : t[3]);
-		if (e.name[0] == 'r' && e.val == 0)
-			die("%s: zero resistance", e.name);
-		elems = realloc(elems, (nelems + 1) * sizeof *elems);
-		elems[nelems++] = e;
+		if (!strcmp(tok[0], ".model"))
+			model(tok, nt);
+		else if (tok[0][0] != '.')   /* .op is the only analysis */
+			element(tok, nt);
+	}
+	for (int k = 0; k < nelems; k++) {
+		Elem *e = &elems[k];
+		if (e->name[0] != 'm')
+			continue;
+		for (e->mod = 0; e->mod < nmodels && strcmp(models[e->mod].name, e->model); e->mod++)
+			;
+		if (e->mod == nmodels)
+			die("%s: no model %s", e->name, e->model);
 	}
 }
 
-/* Add v at (row i, column j). Index -1 is ground and is dropped. */
+/* Add v at (row i, column j). */
 static void stamp(int i, int j, double v)
 {
 	if (i >= 0 && j >= 0)
 		A[i * N + j] += v;
+}
+
+static void rhs(int i, double v)
+{
+	if (i >= 0)
+		b[i] += v;
+}
+
+/* Conductance g between unknowns i and j: current i -> j is g (vi - vj). */
+static void cond(int i, int j, double g)
+{
+	stamp(i, i, g);
+	stamp(j, j, g);
+	stamp(i, j, -g);
+	stamp(j, i, -g);
+}
+
+static double volt(const double *x, int i)
+{
+	return i >= 0 ? x[i] : 0;
+}
+
+/*
+ * Square-law MOSFET (SPICE level 1 without body effect) in the nmos frame with vds >= 0.
+ * id flows drain to source. ngspice applies (1 + lambda vds) in both regions; so do we.
+ */
+static void mos(const Model *m, double w, double l, double vgs, double vds,
+                double *id, double *gm, double *gds)
+{
+	double beta = m->kp * w / l, vov = vgs - m->pol * m->vto, cl = 1 + m->lambda * vds;
+
+	if (vov <= 0) {
+		*id = *gm = *gds = 0;
+	} else if (vds < vov) {   /* triode */
+		*id = beta * (vov - vds / 2) * vds * cl;
+		*gm = beta * vds * cl;
+		*gds = beta * (vov - vds) * cl + beta * (vov - vds / 2) * vds * m->lambda;
+	} else {                  /* saturation */
+		*id = beta / 2 * vov * vov * cl;
+		*gm = beta * vov * cl;
+		*gds = beta / 2 * vov * vov * m->lambda;
+	}
+}
+
+/*
+ * Newton companion of a MOSFET at x: id ~ id0 + gm (vgs - vgs0) + gds (vds - vds0),
+ * i.e. a conductance gds from d to s, a transconductance gm, and a constant current.
+ */
+static void mosload(Elem *e, const double *x)
+{
+	const Model *m = &models[e->mod];
+	int d = e->t[0] - 1, g = e->t[1] - 1, s = e->t[2] - 1, rev = 0;
+
+	/* Level 1 is symmetric: the source is whichever of d, s is lower in the nmos frame. */
+	if (m->pol * (volt(x, d) - volt(x, s)) < 0) {
+		int t = d;
+		d = s;
+		s = t;
+		rev = 1;
+	}
+	double vgs = volt(x, g) - volt(x, s), vds = volt(x, d) - volt(x, s), id;
+	mos(m, e->w, e->l, m->pol * vgs, m->pol * vds, &id, &e->gm, &e->gds);
+	id *= m->pol;   /* current into d; its derivatives are gm and gds for either polarity */
+	cond(d, s, e->gds);
+	stamp(d, g, e->gm);
+	stamp(d, s, -e->gm);
+	stamp(s, g, -e->gm);
+	stamp(s, s, e->gm);
+	double ieq = id - e->gm * vgs - e->gds * vds;
+	rhs(d, -ieq);
+	rhs(s, ieq);
+	e->id = rev ? -id : id;
+}
+
+/* Stamp the circuit linearised at x into A and b. */
+static void load(const double *x)
+{
+	memset(A, 0, (size_t)N * N * sizeof *A);
+	memset(b, 0, N * sizeof *b);
+	for (int k = 0, br = nnodes - 1; k < nelems; k++) {
+		Elem *e = &elems[k];
+		int p = e->t[0] - 1, q = e->t[1] - 1;
+		switch (e->name[0]) {
+		case 'r':
+			cond(p, q, 1 / e->val);
+			break;
+		case 'i':   /* current flows from p through the source to q */
+			rhs(p, -e->val);
+			rhs(q, e->val);
+			break;
+		case 'v':   /* vp - vq = V; branch current flows from p through the source to q */
+			stamp(p, br, 1);
+			stamp(q, br, -1);
+			stamp(br, p, 1);
+			stamp(br, q, -1);
+			b[br++] = e->val;
+			break;
+		case 'm':
+			mosload(e, x);
+			break;
+		}
+	}
 }
 
 /*
@@ -171,43 +366,36 @@ int main(int argc, char **argv)
 	for (int k = 0; k < nelems; k++)
 		m += elems[k].name[0] == 'v';
 	N = n + m;
-	A = calloc((size_t)N * N, sizeof *A);
-	b = calloc(N, sizeof *b);
+	A = malloc((size_t)N * N * sizeof *A);
+	b = malloc(N * sizeof *b);
+	double *x = calloc(N, sizeof *x);   /* Newton starts from all zeros */
 
-	for (int k = 0, br = n; k < nelems; k++) {
-		Elem *e = &elems[k];
-		int p = e->p - 1, q = e->n - 1;   /* unknown index; ground becomes -1 */
-		double g;
-		switch (e->name[0]) {
-		case 'r':   /* current p -> q through R is (vp - vq) / R */
-			g = 1 / e->val;
-			stamp(p, p, g);
-			stamp(q, q, g);
-			stamp(p, q, -g);
-			stamp(q, p, -g);
+	for (int it = 0;; it++) {
+		if (it == MAXITER)
+			die("no convergence after %d Newton iterations", MAXITER);
+		load(x);
+		if (solve(N, A, b))
+			die("singular matrix: floating node or loop of voltage sources");
+		int done = 1;
+		for (int i = 0; i < N; i++)
+			if (fabs(b[i] - x[i]) > RELTOL * fmax(fabs(b[i]), fabs(x[i])) + ABSTOL)
+				done = 0;
+		memcpy(x, b, N * sizeof *x);
+		if (done)
 			break;
-		case 'i':   /* current flows from p through the source to q */
-			if (p >= 0)
-				b[p] -= e->val;
-			if (q >= 0)
-				b[q] += e->val;
-			break;
-		case 'v':   /* vp - vq = V; branch current flows from p through the source to q */
-			stamp(p, br, 1);
-			stamp(q, br, -1);
-			stamp(br, p, 1);
-			stamp(br, q, -1);
-			b[br++] = e->val;
-			break;
-		}
 	}
+	load(x);   /* device operating points at the solution */
 
-	if (solve(N, A, b))
-		die("singular matrix: floating node or loop of voltage sources");
 	for (int i = 0; i < n; i++)
-		printf("v(%s),%.15g\n", nodes[i + 1], b[i]);
+		printf("v(%s),%.15g\n", nodes[i + 1], x[i]);
 	for (int k = 0, br = n; k < nelems; k++)
 		if (elems[k].name[0] == 'v')
-			printf("i(%s),%.15g\n", elems[k].name, b[br++]);
+			printf("i(%s),%.15g\n", elems[k].name, x[br++]);
+	for (int k = 0; k < nelems; k++) {
+		Elem *e = &elems[k];
+		if (e->name[0] == 'm')
+			printf("@%s[id],%.15g\n@%s[gm],%.15g\n@%s[gds],%.15g\n",
+			       e->name, e->id, e->name, e->gm, e->name, e->gds);
+	}
 	return 0;
 }
