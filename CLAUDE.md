@@ -31,7 +31,7 @@ The goal is speed to something that works, treated as a black box for now. The c
 - A failing test is the next attempt's task.
 - At the end of every task, Claude gives Fredrik a ready-to-paste commit command in Conventional Commits form:
   `git commit -m 'type(scope): summary'`
-  - type: `feat`, `fix`, `test`, `refactor`, `docs`, `build`.
+  - type: `feat`, `fix`, `test`, `refactor`, `docs`, `build`, `ci`.
   - scope: the layer (`sim`, `schem`, `layout`, `drc`); omit for repo-wide changes.
   - summary: imperative, lowercase, no full stop, under 72 characters. No dates; git records them.
   - The summary ends with the issue number when there is one: `feat(sim): add square-law mosfet (#1)`.
@@ -39,6 +39,7 @@ The goal is speed to something that works, treated as a black box for now. The c
 
 ## Tests
 - `make test` at the repo root runs every layer's tests.
+- CI (`.github/workflows/test.yml`) runs `make test` on Ubuntu for every push and pull request.
 - Each layer has its own `tests/` directory and a `make test` target; the root Makefile calls it.
 - Simulator tests are netlists in `sim/tests/*.cir`. Expected results sit in the netlist as `* expect <name> <value>` lines, derived by hand or, once installed, from ngspice. Tolerance: 1e-9 relative.
 
