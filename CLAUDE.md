@@ -41,7 +41,7 @@ The goal is speed to something that works, treated as a black box for now. The c
 - `make test` at the repo root runs every layer's tests.
 - CI (`.github/workflows/test.yml`) runs `make test` on Ubuntu for every push and pull request.
 - Each layer has its own `tests/` directory and a `make test` target; the root Makefile calls it.
-- Simulator tests are netlists in `sim/tests/*.cir`. Expected results sit in the netlist as `* expect <name> <value>` lines, derived by hand or, once installed, from ngspice. Tolerance: 1e-9 relative.
+- Simulator tests are netlists in `sim/tests/*.cir`. Expected results sit in the netlist as `* expect <name> <value>` lines, derived by hand or, once installed, from ngspice. Tolerance: 1e-9 relative. For a sweep, `<name>@<sweep value>` picks the row.
 
 ## Ground rules
 - **Write the tools ourselves.** Do not wrap or copy existing EDA code (ngspice, Magic, KLayout, Xschem, Netgen, OpenROAD). Reading them as reference, or checking results against them, is fine.
