@@ -1,16 +1,22 @@
 /*
- * sim: DC operating point and DC sweep by modified nodal analysis and Newton iteration.
+ * sim: DC operating point, DC sweep and AC small-signal analysis by modified nodal analysis.
  *
- * netlist -> parse -> [stamp linearised circuit at x -> solve -> x]* -> CSV row, once per sweep point
+ * netlist -> parse -> op by Newton: [stamp circuit linearised at x -> solve -> x]* -> CSV row
+ *                     .dc: one op per sweep point, starting from the previous one -> one row each
+ *                     .ac: op, then one complex solve per frequency around it -> one row each
  *
- * Output is CSV: a header of column names, then one row for .op or one row per .dc point.
- * Columns: [sweep source,] v(node)..., i(vsource)..., @m[id], @m[gm], @m[gds]...
+ * Output is CSV: a header of column names, then one row for .op or one per sweep point.
+ * DC columns: [sweep source,] v(node)..., i(branch)..., @m[id], @m[gm], @m[gds]...
+ * AC columns: frequency, vm(node), vp(node)..., im(branch), ip(branch)...
+ *             magnitude and phase in radians, named as in ngspice.
  *
- * Unknowns x = [v(1) .. v(n), i(V_1) .. i(V_m)]. Ground (node 0) is not an unknown.
+ * Unknowns x = [v(1) .. v(n), branch currents]. V and L have a branch current. Ground is not an unknown.
  * Row r < n is KCL at node r+1: sum of currents leaving the node = 0.
- * Row n+k is the branch equation of the k-th voltage source.
+ * A branch row is that element's branch equation.
  * Unknown indices are node - 1, so ground is -1; stamp() and rhs() drop it.
+ * A and b are complex for AC; DC stamps only real values into them.
  */
+#include <complex.h>
 #include <ctype.h>
 #include <math.h>
 #include <stdarg.h>
@@ -25,6 +31,7 @@
    Newton converges quadratically, so the extra iterations are few. */
 #define RELTOL 1e-9
 #define ABSTOL 1e-12
+#define PI 3.14159265358979323846   /* M_PI is not in C99 */
 
 typedef struct {
 	char name[NAMELEN];
@@ -32,15 +39,18 @@ typedef struct {
 	double vto, kp, lambda;   /* V, A/V^2, 1/V */
 } Model;
 
-/* The element type is name[0]: 'r', 'v', 'i' or 'm'. */
+/* The element type is name[0]: 'r', 'c', 'l', 'v', 'i' or 'm'. */
 typedef struct {
 	char name[NAMELEN];
-	int t[3];                 /* terminals. R, V, I: (+, -). M: (d, g, s); the body is not modelled */
-	double val;               /* R, V, I: ohms, volts or amps */
+	int t[3];                 /* terminals. R C L V I: (+, -). M: (d, g, s); the body is not modelled */
+	double val;               /* ohms, farads, henries, DC volts or DC amps */
+	double complex ac;        /* V, I: AC phasor */
+	int br;                   /* V, L: index of the branch-current unknown */
 	double w, l;              /* M: metres */
 	char model[NAMELEN];
 	int mod;                  /* index into models */
-	double id, gm, gds;       /* M at the last load: current into the declared drain, A/V, A/V */
+	double id, gm, gds;       /* M at the last DC load: current into the declared drain, A/V, A/V */
+	int rev;                  /* M at the last DC load: drain and source act swapped */
 } Elem;
 
 static Elem *elems;
@@ -50,7 +60,7 @@ static int nmodels;
 static char (*nodes)[NAMELEN];   /* nodes[0] is ground */
 static int nnodes = 1;
 
-static double *A, *b;   /* N x N row-major, and right-hand side */
+static double complex *A, *b;   /* N x N row-major, and right-hand side */
 static int N;
 
 /* .dc src start stop step. With a sweep there is no separate operating point. */
@@ -59,6 +69,13 @@ static struct {
 	double start, stop, step;
 	Elem *e;
 } dc;
+
+/* .ac dec|lin n fstart fstop */
+static struct {
+	char type;              /* 'd' or 'l'; 0: no AC analysis */
+	int n;                  /* points per decade, or total points for lin */
+	double fstart, fstop;   /* Hz */
+} ac;
 
 static void die(const char *fmt, ...)
 {
@@ -105,6 +122,11 @@ static double value(const char *s)
 	return v;
 }
 
+static int hasbranch(const Elem *e)
+{
+	return e->name[0] == 'v' || e->name[0] == 'l';
+}
+
 /* .model name nmos|pmos [level=1] [vto=] [kp=] [lambda=] */
 static void model(char **tok, int nt)
 {
@@ -143,15 +165,34 @@ static void element(char **tok, int nt)
 	snprintf(e.name, NAMELEN, "%s", tok[0]);
 	switch (e.name[0]) {
 	case 'r':
-	case 'v':
+	case 'c':
+	case 'l':
+		if (nt < 4)
+			die("%s: too few fields", e.name);
+		e.t[0] = node(tok[1]);
+		e.t[1] = node(tok[2]);
+		e.val = value(tok[3]);
+		if (e.name[0] == 'r' && e.val == 0)
+			die("%s: zero resistance", e.name);
+		break;
+	case 'v':   /* v p n [[dc] value] [ac mag [phase]] */
 	case 'i':
 		if (nt < 4)
 			die("%s: too few fields", e.name);
 		e.t[0] = node(tok[1]);
 		e.t[1] = node(tok[2]);
-		e.val = value(nt >= 5 && !strcmp(tok[3], "dc") ? tok[4] : tok[3]);
-		if (e.name[0] == 'r' && e.val == 0)
-			die("%s: zero resistance", e.name);
+		for (int i = 3; i < nt; i++) {
+			if (!strcmp(tok[i], "dc") && i + 1 < nt) {
+				e.val = value(tok[++i]);
+			} else if (!strcmp(tok[i], "ac") && i + 1 < nt) {
+				double mag = value(tok[++i]), ph = 0;   /* phase in degrees, as in SPICE */
+				if (i + 1 < nt && strcmp(tok[i + 1], "dc"))
+					ph = value(tok[++i]);
+				e.ac = mag * cexp(I * ph * PI / 180);
+			} else {
+				e.val = value(tok[i]);
+			}
+		}
 		break;
 	case 'm':   /* m d g s b model [w=] [l=] */
 		if (nt < 6)
@@ -205,10 +246,21 @@ static void parse(FILE *f)
 			dc.start = value(tok[2]);
 			dc.stop = value(tok[3]);
 			dc.step = value(tok[4]);
+		} else if (!strcmp(tok[0], ".ac")) {
+			if (nt < 5 || (strcmp(tok[1], "dec") && strcmp(tok[1], "lin")))
+				die(".ac: expected dec|lin n fstart fstop");
+			ac.type = tok[1][0];
+			ac.n = (int)value(tok[2]);
+			ac.fstart = value(tok[3]);
+			ac.fstop = value(tok[4]);
+			if (ac.n < 1 || ac.fstop < ac.fstart || (ac.type == 'd' && ac.fstart <= 0))
+				die(".ac: bad n, fstart or fstop");
 		} else if (tok[0][0] != '.') {   /* other dot lines, such as .op, need nothing */
 			element(tok, nt);
 		}
 	}
+	if (dc.src[0] && ac.type)
+		die("one analysis per netlist: .dc or .ac");
 	for (int k = 0; k < nelems; k++) {
 		Elem *e = &elems[k];
 		if ((e->name[0] == 'v' || e->name[0] == 'i') && !strcmp(e->name, dc.src))
@@ -225,25 +277,44 @@ static void parse(FILE *f)
 }
 
 /* Add v at (row i, column j). */
-static void stamp(int i, int j, double v)
+static void stamp(int i, int j, double complex v)
 {
 	if (i >= 0 && j >= 0)
 		A[i * N + j] += v;
 }
 
-static void rhs(int i, double v)
+static void rhs(int i, double complex v)
 {
 	if (i >= 0)
 		b[i] += v;
 }
 
-/* Conductance g between unknowns i and j: current i -> j is g (vi - vj). */
-static void cond(int i, int j, double g)
+/* Admittance y between unknowns i and j: current i -> j is y (vi - vj). */
+static void adm(int i, int j, double complex y)
 {
-	stamp(i, i, g);
-	stamp(j, j, g);
-	stamp(i, j, -g);
-	stamp(j, i, -g);
+	stamp(i, i, y);
+	stamp(j, j, y);
+	stamp(i, j, -y);
+	stamp(j, i, -y);
+}
+
+/* Branch current k flows from i through the element to j; the branch row starts as vi - vj. */
+static void branch(int i, int j, int k)
+{
+	stamp(i, k, 1);
+	stamp(j, k, -1);
+	stamp(k, i, 1);
+	stamp(k, j, -1);
+}
+
+/* MOSFET linear part: gds from d to s, and gm (vg - vs) flowing from d to s. */
+static void mosstamp(int d, int g, int s, double gm, double gds)
+{
+	adm(d, s, gds);
+	stamp(d, g, gm);
+	stamp(d, s, -gm);
+	stamp(s, g, -gm);
+	stamp(s, s, gm);
 }
 
 static double volt(const double *x, int i)
@@ -275,59 +346,62 @@ static void mos(const Model *m, double w, double l, double vgs, double vds,
 
 /*
  * Newton companion of a MOSFET at x: id ~ id0 + gm (vgs - vgs0) + gds (vds - vds0),
- * i.e. a conductance gds from d to s, a transconductance gm, and a constant current.
+ * i.e. the linear part plus a constant current.
  */
 static void mosload(Elem *e, const double *x)
 {
 	const Model *m = &models[e->mod];
-	int d = e->t[0] - 1, g = e->t[1] - 1, s = e->t[2] - 1, rev = 0;
 
 	/* Level 1 is symmetric: the source is whichever of d, s is lower in the nmos frame. */
-	if (m->pol * (volt(x, d) - volt(x, s)) < 0) {
-		int t = d;
-		d = s;
-		s = t;
-		rev = 1;
-	}
+	e->rev = m->pol * (volt(x, e->t[0] - 1) - volt(x, e->t[2] - 1)) < 0;
+	int d = e->t[e->rev ? 2 : 0] - 1, g = e->t[1] - 1, s = e->t[e->rev ? 0 : 2] - 1;
 	double vgs = volt(x, g) - volt(x, s), vds = volt(x, d) - volt(x, s), id;
 	mos(m, e->w, e->l, m->pol * vgs, m->pol * vds, &id, &e->gm, &e->gds);
 	id *= m->pol;   /* current into d; its derivatives are gm and gds for either polarity */
-	cond(d, s, e->gds);
-	stamp(d, g, e->gm);
-	stamp(d, s, -e->gm);
-	stamp(s, g, -e->gm);
-	stamp(s, s, e->gm);
+	mosstamp(d, g, s, e->gm, e->gds);
 	double ieq = id - e->gm * vgs - e->gds * vds;
 	rhs(d, -ieq);
 	rhs(s, ieq);
-	e->id = rev ? -id : id;
+	e->id = e->rev ? -id : id;
 }
 
-/* Stamp the circuit linearised at x into A and b. */
-static void load(const double *x)
+/*
+ * Stamp the circuit into A and b.
+ * x != NULL: DC, linearised at x for Newton. w is 0, so capacitors are open and inductors short.
+ * x == NULL: AC small-signal at w (rad/s) around the op held in the MOSFETs; sources give only their phasors.
+ */
+static void load(const double *x, double w)
 {
 	memset(A, 0, (size_t)N * N * sizeof *A);
 	memset(b, 0, N * sizeof *b);
-	for (int k = 0, br = nnodes - 1; k < nelems; k++) {
+	for (int k = 0; k < nelems; k++) {
 		Elem *e = &elems[k];
 		int p = e->t[0] - 1, q = e->t[1] - 1;
+		double complex src = x ? e->val : e->ac;
 		switch (e->name[0]) {
 		case 'r':
-			cond(p, q, 1 / e->val);
+			adm(p, q, 1 / e->val);
+			break;
+		case 'c':
+			adm(p, q, I * w * e->val);
+			break;
+		case 'l':   /* vp - vq - jwL i = 0 */
+			branch(p, q, e->br);
+			stamp(e->br, e->br, -I * w * e->val);
+			break;
+		case 'v':   /* vp - vq = V */
+			branch(p, q, e->br);
+			b[e->br] = src;
 			break;
 		case 'i':   /* current flows from p through the source to q */
-			rhs(p, -e->val);
-			rhs(q, e->val);
-			break;
-		case 'v':   /* vp - vq = V; branch current flows from p through the source to q */
-			stamp(p, br, 1);
-			stamp(q, br, -1);
-			stamp(br, p, 1);
-			stamp(br, q, -1);
-			b[br++] = e->val;
+			rhs(p, -src);
+			rhs(q, src);
 			break;
 		case 'm':
-			mosload(e, x);
+			if (x)
+				mosload(e, x);
+			else
+				mosstamp(e->t[e->rev ? 2 : 0] - 1, e->t[1] - 1, e->t[e->rev ? 0 : 2] - 1, e->gm, e->gds);
 			break;
 		}
 	}
@@ -337,32 +411,32 @@ static void load(const double *x)
  * Solve A x = b (n x n, row-major) by Gaussian elimination with partial pivoting.
  * A and b are overwritten; x is left in b. Returns -1 if A is singular.
  */
-static int solve(int n, double *A, double *b)
+static int solve(int n, double complex *A, double complex *b)
 {
 	double amax = 0;
 
 	for (int i = 0; i < n * n; i++)
-		amax = fmax(amax, fabs(A[i]));
+		amax = fmax(amax, cabs(A[i]));
 	for (int k = 0; k < n; k++) {
 		int p = k;
 		for (int i = k + 1; i < n; i++)
-			if (fabs(A[i * n + k]) > fabs(A[p * n + k]))
+			if (cabs(A[i * n + k]) > cabs(A[p * n + k]))
 				p = i;
 		/* A pivot this small relative to the matrix means a floating node or a loop of voltage sources. */
-		if (fabs(A[p * n + k]) <= 1e-12 * amax)
+		if (cabs(A[p * n + k]) <= 1e-12 * amax)
 			return -1;
 		if (p != k) {
 			for (int j = k; j < n; j++) {
-				double t = A[k * n + j];
+				double complex t = A[k * n + j];
 				A[k * n + j] = A[p * n + j];
 				A[p * n + j] = t;
 			}
-			double t = b[k];
+			double complex t = b[k];
 			b[k] = b[p];
 			b[p] = t;
 		}
 		for (int i = k + 1; i < n; i++) {
-			double f = A[i * n + k] / A[k * n + k];
+			double complex f = A[i * n + k] / A[k * n + k];
 			for (int j = k; j < n; j++)
 				A[i * n + j] -= f * A[k * n + j];
 			b[i] -= f * b[k];
@@ -382,61 +456,88 @@ static void newton(double *x)
 	for (int it = 0;; it++) {
 		if (it == MAXITER)
 			die("no convergence after %d Newton iterations", MAXITER);
-		load(x);
+		load(x, 0);
 		if (solve(N, A, b))
 			die("singular matrix: floating node or loop of voltage sources");
 		int done = 1;
-		for (int i = 0; i < N; i++)
-			if (fabs(b[i] - x[i]) > RELTOL * fmax(fabs(b[i]), fabs(x[i])) + ABSTOL)
+		for (int i = 0; i < N; i++) {
+			double v = creal(b[i]);
+			if (fabs(v - x[i]) > RELTOL * fmax(fabs(v), fabs(x[i])) + ABSTOL)
 				done = 0;
-		memcpy(x, b, N * sizeof *x);
+			x[i] = v;
+		}
 		if (done)
 			break;
 	}
-	load(x);
+	load(x, 0);
 }
 
 static const char *sep;   /* "" before a row's first cell, "," after */
 
-static void cell(const char *name, double v, const double *x)
+static void cell(const char *name, double v, int names)
 {
 	fputs(sep, stdout);
-	if (x)
-		printf("%.15g", v);
-	else
+	if (names)
 		fputs(name, stdout);
+	else
+		printf("%.15g", v);
 	sep = ",";
 }
 
-/* One CSV row: the column names when x is NULL, else the values at x. */
-static void row(const double *x)
+/* One DC row: the column names when x is NULL, else the values at x. */
+static void dcrow(const double *x)
 {
 	char s[NAMELEN + 8];
 
 	sep = "";
 	if (dc.e)
-		cell(dc.e->name, dc.e->val, x);
+		cell(dc.e->name, dc.e->val, !x);
 	for (int i = 1; i < nnodes; i++) {
 		snprintf(s, sizeof s, "v(%s)", nodes[i]);
-		cell(s, x ? x[i - 1] : 0, x);
+		cell(s, x ? x[i - 1] : 0, !x);
 	}
-	for (int k = 0, br = nnodes - 1; k < nelems; k++) {
-		if (elems[k].name[0] != 'v')
+	for (int k = 0; k < nelems; k++) {
+		Elem *e = &elems[k];
+		if (!hasbranch(e))
 			continue;
-		snprintf(s, sizeof s, "i(%s)", elems[k].name);
-		cell(s, x ? x[br] : 0, x);
-		br++;
+		snprintf(s, sizeof s, "i(%s)", e->name);
+		cell(s, x ? x[e->br] : 0, !x);
 	}
 	for (int k = 0; k < nelems; k++) {
 		Elem *e = &elems[k];
 		if (e->name[0] != 'm')
 			continue;
 		snprintf(s, sizeof s, "@%s[id]", e->name);
-		cell(s, e->id, x);
+		cell(s, e->id, !x);
 		snprintf(s, sizeof s, "@%s[gm]", e->name);
-		cell(s, e->gm, x);
+		cell(s, e->gm, !x);
 		snprintf(s, sizeof s, "@%s[gds]", e->name);
-		cell(s, e->gds, x);
+		cell(s, e->gds, !x);
+	}
+	putchar('\n');
+}
+
+/* One AC row at f (Hz): the column names when x is NULL, else magnitude and phase of x. */
+static void acrow(double f, const double complex *x)
+{
+	char s[NAMELEN + 8];
+
+	sep = "";
+	cell("frequency", f, !x);
+	for (int i = 1; i < nnodes; i++) {
+		snprintf(s, sizeof s, "vm(%s)", nodes[i]);
+		cell(s, x ? cabs(x[i - 1]) : 0, !x);
+		snprintf(s, sizeof s, "vp(%s)", nodes[i]);
+		cell(s, x ? carg(x[i - 1]) : 0, !x);
+	}
+	for (int k = 0; k < nelems; k++) {
+		Elem *e = &elems[k];
+		if (!hasbranch(e))
+			continue;
+		snprintf(s, sizeof s, "im(%s)", e->name);
+		cell(s, x ? cabs(x[e->br]) : 0, !x);
+		snprintf(s, sizeof s, "ip(%s)", e->name);
+		cell(s, x ? carg(x[e->br]) : 0, !x);
 	}
 	putchar('\n');
 }
@@ -449,18 +550,34 @@ int main(int argc, char **argv)
 		die("cannot open %s", argv[1]);
 	parse(f);
 
-	int m = 0;
+	N = nnodes - 1;
 	for (int k = 0; k < nelems; k++)
-		m += elems[k].name[0] == 'v';
-	N = nnodes - 1 + m;
+		if (hasbranch(&elems[k]))
+			elems[k].br = N++;
 	A = malloc((size_t)N * N * sizeof *A);
 	b = malloc(N * sizeof *b);
 	double *x = calloc(N, sizeof *x);   /* Newton starts from all zeros */
 
+	if (ac.type) {
+		newton(x);   /* the operating point the small-signal circuit is linearised around */
+		int npts = ac.n;
+		if (ac.type == 'd')   /* the small margin keeps fstop as the last point despite rounding */
+			npts = (int)floor(log10(ac.fstop / ac.fstart) * ac.n + 1e-9) + 1;
+		acrow(0, NULL);
+		for (int k = 0; k < npts; k++) {
+			double f = ac.type == 'd' ? ac.fstart * pow(10, (double)k / ac.n)
+			         : ac.fstart + k * (ac.fstop - ac.fstart) / (npts > 1 ? npts - 1 : 1);
+			load(NULL, 2 * PI * f);
+			if (solve(N, A, b))
+				die("singular matrix at %g Hz", f);
+			acrow(f, b);
+		}
+		return 0;
+	}
 	if (!dc.e) {
 		newton(x);
-		row(NULL);
-		row(x);
+		dcrow(NULL);
+		dcrow(x);
 		return 0;
 	}
 	if (dc.step == 0)
@@ -469,11 +586,11 @@ int main(int argc, char **argv)
 	int npts = (int)floor((dc.stop - dc.start) / dc.step + 1e-9) + 1;
 	if (npts < 1)
 		die(".dc: step points away from stop");
-	row(NULL);
+	dcrow(NULL);
 	for (int k = 0; k < npts; k++) {
 		dc.e->val = dc.start + k * dc.step;   /* not accumulated, so error does not grow along the sweep */
 		newton(x);   /* each point starts from the previous point's solution */
-		row(x);
+		dcrow(x);
 	}
 	return 0;
 }

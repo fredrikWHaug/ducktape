@@ -1,0 +1,9 @@
+RC low-pass at its corner: R = 1k, C = 1u, fc = 1/(2 pi R C) = 159.15494309189534 Hz
+* at fc: |H| = 1/sqrt(2), phase -pi/4
+* expect vm(2)@159.155 0.70710678118654752
+* expect vp(2)@159.155 -0.78539816339744831
+V1 1 0 dc 0 ac 1
+R1 1 2 1k
+C1 2 0 1u
+.ac lin 1 159.15494309189534 159.15494309189534
+.end
