@@ -1,0 +1,11 @@
+RC low-pass swept 1 Hz to 1 MHz, one point per decade: H = 1/(1 + j f/fc), f/fc = 2 pi f RC
+* expect vm(2)@1 0.99998026137563314
+* expect vm(2)@1e3 0.15717672547758984
+* expect vp(2)@1e3 -1.4129651365067378
+* expect vm(2)@1e6 1.5915494107617447e-4
+* expect vp(2)@1e6 -1.5706371718531485
+V1 1 0 ac 1
+R1 1 2 1k
+C1 2 0 1u
+.ac dec 1 1 1meg
+.end

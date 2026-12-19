@@ -1,0 +1,11 @@
+capacitor open and inductor short at DC: R1 and R2 divide 5 V, L1 carries the current
+* expect v(2) 2.5
+* expect v(3) 2.5
+* expect i(l1) 2.5e-3
+V1 1 0 5
+R1 1 2 1k
+L1 2 3 1m
+C1 3 0 1u
+R2 3 0 1k
+.op
+.end
