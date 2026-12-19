@@ -1,0 +1,13 @@
+series RLC at resonance: R = 10, L = 1m, C = 1u, f0 = 1/(2 pi sqrt(LC)) = 5032.9212104487035 Hz
+* L and C cancel, so the current is vin/R = 0.1 A
+* the capacitor voltage is Q vin with Q = sqrt(L/C)/R = sqrt(10), lagging by pi/2
+* expect im(l1)@5032.92 0.1
+* expect im(v1)@5032.92 0.1
+* expect vm(3)@5032.92 3.1622776601683793
+* expect vp(3)@5032.92 -1.5707963267948966
+V1 1 0 ac 1
+R1 1 2 10
+L1 2 3 1m
+C1 3 0 1u
+.ac lin 1 5032.9212104487035 5032.9212104487035
+.end
