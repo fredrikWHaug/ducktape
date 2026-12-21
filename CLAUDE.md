@@ -17,15 +17,16 @@ The goal is speed to something that works, treated as a black box for now. The c
 - Simulator output is plain text (CSV). Plotting happens outside the tools.
 
 ## Workflow
-- Branches: `feature/*` → `dev` → `main`. `main` is always stable. Fredrik creates branches, commits and merges.
-- If the session is on `main` or `dev`, stop and ask for a feature branch before writing anything.
+- Branches: `feature/*` → `dev` (daily) → `test` (weekly) → `main` (monthly release). `main` is always stable. `dev` is GitHub's default branch. Fredrik creates branches, commits and merges.
+- If the session is on `main`, `test` or `dev`, stop and ask for a feature branch before writing anything.
 - Tracker: GitHub Issues on `fredrikWHaug/ducktape` (public), managed by Claude with `gh`.
   - Milestones are build stages (1a, 1b, 1c). Each issue is one attempt's worth of work. Labels: the layer (`sim`, ...) and `bug`.
   - Start of session: read open issues; work on the lowest-numbered open issue in the earliest open milestone unless Fredrik says otherwise.
   - End of session: comment on the issue with the `make test` result.
   - A failing test becomes a `bug` issue.
+  - Weekly plan: at the start of each week the week's issues exist, one per day, in issue-number order. A skipped day shifts the rest.
   - Branch names carry the issue number: `feature/12-short-name`.
-  - The `dev` → `main` merge says `Closes #12`, so issues close only when the work is stable.
+  - The feature → `dev` PR description says `Closes #12` (`close`, `fix` or `resolve` forms; not "closing"), so the issue closes on merge.
 - One feature per attempt. It is done when `make test` at the repo root passes, with new tests covering the feature.
 - Existing tests are never changed or deleted to make new code pass. A test that looks wrong is flagged to Fredrik.
 - A failing test is the next attempt's task.

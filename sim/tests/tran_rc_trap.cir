@@ -1,0 +1,11 @@
+RC step response under trapezoidal: R = 1k, C = 1u, h = 0.1 ms, a = h/2RC = 0.05
+* the source is 0 at t = 0 and 1 from t = h, so the first step averages them: v(1) = a/(1 + a)
+* after that 1 - v shrinks by r = (1 - a)/(1 + a) per step: v(n) = 1 - r^(n-1)/(1 + a)
+* expect v(2)@1e-4 0.047619047619047619
+* expect v(2)@5e-4 0.36181304037289969
+* expect v(2)@1e-3 0.61308153433382195
+V1 1 0 PULSE(0 1 0 1p 1p 1 2)
+R1 1 2 1k
+C1 2 0 1u
+.tran 0.1m 1m
+.end

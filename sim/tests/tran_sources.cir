@@ -1,0 +1,19 @@
+PULSE and SIN source values on resistors
+* PULSE(0 2 1u 2u 3u 4u 20u): delay 1u, rise 2u, high 4u, fall 3u, period 20u
+* before the delay 0; mid-rise (u = 1u) 1; high 2; one third into the fall 4/3; low 0; next period mid-rise 1
+* SIN(1 0.5 100k 2u 1e5): 1 before 2u, then 1 + 0.5 e^(-(t - 2u) 1e5) sin(2 pi 100k (t - 2u))
+* expect v(1)@5e-7 0
+* expect v(1)@2e-6 1
+* expect v(1)@4e-6 2
+* expect v(1)@8e-6 1.3333333333333333
+* expect v(1)@1.2e-5 0
+* expect v(1)@2.2e-5 1
+* expect v(2)@1e-6 1
+* expect v(2)@4.5e-6 1.3894003915357024
+* expect v(2)@5.5e-6 1.2850523201580284
+V1 1 0 PULSE(0 2 1u 2u 3u 4u 20u)
+R1 1 0 1k
+V2 2 0 SIN(1 0.5 100k 2u 1e5)
+R2 2 0 1k
+.tran 0.5u 30u
+.end

@@ -1,0 +1,11 @@
+RC step response under backward Euler: R = 1k, C = 1u, h = 0.1 ms, so h/RC = 0.1
+* the step reaches 1 V by t = h; backward Euler gives exactly v(n) = 1 - (1 + h/RC)^-n
+* expect v(2)@0 0
+* expect v(2)@5e-4 0.37907867694084483
+* expect v(2)@1e-3 0.61445671057046825
+V1 1 0 PULSE(0 1 0 1p 1p 1 2)
+R1 1 2 1k
+C1 2 0 1u
+.options method=be
+.tran 0.1m 1m
+.end

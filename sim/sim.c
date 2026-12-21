@@ -1,12 +1,14 @@
 /*
- * sim: DC operating point, DC sweep and AC small-signal analysis by modified nodal analysis.
+ * sim: DC operating point, DC sweep, AC small-signal and transient analysis by modified nodal analysis.
  *
  * netlist -> parse -> op by Newton: [stamp circuit linearised at x -> solve -> x]* -> CSV row
  *                     .dc: one op per sweep point, starting from the previous one -> one row each
  *                     .ac: op, then one complex solve per frequency around it -> one row each
+ *                     .tran: op at t = 0, then one Newton solve per fixed time step -> one row each
  *
  * Output is CSV: a header of column names, then one row for .op or one per sweep point.
- * DC columns: [sweep source,] v(node)..., i(branch)..., @m[id], @m[gm], @m[gds], @m[cgs], @m[cgd]...
+ * DC and transient columns: [sweep source or time,] v(node)..., i(branch)...,
+ *                           @m[id], @m[gm], @m[gds], @m[cgs], @m[cgd]...
  * AC columns: frequency, vm(node), vp(node)..., im(branch), ip(branch)...
  *             magnitude and phase in radians, named as in ngspice.
  *
@@ -46,8 +48,12 @@ typedef struct {
 typedef struct {
 	char name[NAMELEN];
 	int t[3];                 /* terminals. R C L V I: (+, -). M: (d, g, s); the body is not modelled */
-	double val;               /* ohms, farads, henries, DC volts or DC amps */
+	double val;               /* ohms, farads, henries, volts or amps; V, I: the value at the current time in .tran */
 	double complex ac;        /* V, I: AC phasor */
+	char wave;                /* V, I: 'p' pulse, 's' sin, or 0 */
+	double wp[7];             /* V, I: waveform parameters as written */
+	int nwp;
+	double vprev, iprev;      /* C, L: voltage across and current p -> q at the last accepted time point */
 	int br;                   /* V, L: index of the branch-current unknown */
 	double w, l;              /* M: metres */
 	char model[NAMELEN];
@@ -81,6 +87,14 @@ static struct {
 	int n;                  /* points per decade, or total points for lin */
 	double fstart, fstop;   /* Hz */
 } ac;
+
+/* .tran tstep tstop: fixed step tstep, s. */
+static struct {
+	double step, stop;   /* step 0: no transient analysis */
+} tran;
+
+static double h;          /* time step of the current .tran solve, s; 0 for DC */
+static int trap = 1;      /* trapezoidal integration, else backward Euler (.options method=trap|be) */
 
 static void die(const char *fmt, ...)
 {
@@ -125,6 +139,14 @@ static double value(const char *s)
 	case 'f': return v * 1e-15;
 	}
 	return v;
+}
+
+static int isnum(const char *s)
+{
+	char *e;
+
+	strtod(s, &e);
+	return e != s;
 }
 
 static int hasbranch(const Elem *e)
@@ -186,7 +208,7 @@ static void element(char **tok, int nt)
 		if (e.name[0] == 'r' && e.val == 0)
 			die("%s: zero resistance", e.name);
 		break;
-	case 'v':   /* v p n [[dc] value] [ac mag [phase]] */
+	case 'v':   /* v p n [[dc] value] [ac mag [phase]] [pulse(...) | sin(...)] */
 	case 'i':
 		if (nt < 4)
 			die("%s: too few fields", e.name);
@@ -197,9 +219,15 @@ static void element(char **tok, int nt)
 				e.val = value(tok[++i]);
 			} else if (!strcmp(tok[i], "ac") && i + 1 < nt) {
 				double mag = value(tok[++i]), ph = 0;   /* phase in degrees, as in SPICE */
-				if (i + 1 < nt && strcmp(tok[i + 1], "dc"))
+				if (i + 1 < nt && isnum(tok[i + 1]))
 					ph = value(tok[++i]);
 				e.ac = mag * cexp(I * ph * PI / 180);
+			} else if (!strcmp(tok[i], "pulse") || !strcmp(tok[i], "sin")) {
+				e.wave = tok[i][0];
+				while (i + 1 < nt && e.nwp < 7 && isnum(tok[i + 1]))
+					e.wp[e.nwp++] = value(tok[++i]);
+				if (e.nwp < (e.wave == 'p' ? 2 : 3))
+					die("%s: too few waveform parameters", e.name);
 			} else {
 				e.val = value(tok[i]);
 			}
@@ -266,12 +294,28 @@ static void parse(FILE *f)
 			ac.fstop = value(tok[4]);
 			if (ac.n < 1 || ac.fstop < ac.fstart || (ac.type == 'd' && ac.fstart <= 0))
 				die(".ac: bad n, fstart or fstop");
+		} else if (!strcmp(tok[0], ".tran")) {
+			if (nt != 3)
+				die(".tran: expected tstep tstop");
+			tran.step = value(tok[1]);
+			tran.stop = value(tok[2]);
+			if (tran.step <= 0 || tran.stop < tran.step)
+				die(".tran: bad tstep or tstop");
+		} else if (!strcmp(tok[0], ".options") || !strcmp(tok[0], ".option")) {
+			for (int i = 1; i < nt; i += 2) {
+				if (i + 1 < nt && !strcmp(tok[i], "method") && !strcmp(tok[i + 1], "trap"))
+					trap = 1;
+				else if (i + 1 < nt && !strcmp(tok[i], "method") && !strcmp(tok[i + 1], "be"))
+					trap = 0;
+				else
+					die("unsupported option %s", tok[i]);
+			}
 		} else if (tok[0][0] != '.') {   /* other dot lines, such as .op, need nothing */
 			element(tok, nt);
 		}
 	}
-	if (dc.src[0] && ac.type)
-		die("one analysis per netlist: .dc or .ac");
+	if (!!dc.src[0] + !!ac.type + (tran.step > 0) > 1)
+		die("one analysis per netlist: .dc, .ac or .tran");
 	for (int k = 0; k < nelems; k++) {
 		Elem *e = &elems[k];
 		if ((e->name[0] == 'v' || e->name[0] == 'i') && !strcmp(e->name, dc.src))
@@ -391,11 +435,16 @@ static void mosload(Elem *e, const double *x)
 
 /*
  * Stamp the circuit into A and b.
- * x != NULL: DC, linearised at x for Newton. w is 0, so capacitors are open and inductors short.
+ * x != NULL, h == 0: DC, linearised at x for Newton. w is 0, so capacitors are open and inductors short.
+ * x != NULL, h > 0: one transient step of size h; C and L are companions built from their last accepted state.
  * x == NULL: AC small-signal at w (rad/s) around the op held in the MOSFETs; sources give only their phasors.
+ * The companions: backward Euler i = C/h (v - vprev), v = L/h (i - iprev);
+ * trapezoidal i = 2C/h (v - vprev) - iprev, v = 2L/h (i - iprev) - vprev.
  */
 static void load(const double *x, double w)
 {
+	double k2 = trap ? 2 : 1;
+
 	memset(A, 0, (size_t)N * N * sizeof *A);
 	memset(b, 0, N * sizeof *b);
 	for (int k = 0; k < nelems; k++) {
@@ -407,11 +456,24 @@ static void load(const double *x, double w)
 			adm(p, q, 1 / e->val);
 			break;
 		case 'c':
-			adm(p, q, I * w * e->val);
+			if (x && h > 0) {   /* i = geq v + ieq */
+				double geq = k2 * e->val / h, ieq = -geq * e->vprev - (trap ? e->iprev : 0);
+				adm(p, q, geq);
+				rhs(p, -ieq);
+				rhs(q, ieq);
+			} else {
+				adm(p, q, I * w * e->val);
+			}
 			break;
-		case 'l':   /* vp - vq - jwL i = 0 */
+		case 'l':   /* vp - vq - z i = rhs, z = jwL, or the companion's resistance */
 			branch(p, q, e->br);
-			stamp(e->br, e->br, -I * w * e->val);
+			if (x && h > 0) {
+				double r = k2 * e->val / h;
+				stamp(e->br, e->br, -r);
+				b[e->br] = -r * e->iprev - (trap ? e->vprev : 0);
+			} else {
+				stamp(e->br, e->br, -I * w * e->val);
+			}
 			break;
 		case 'v':   /* vp - vq = V */
 			branch(p, q, e->br);
@@ -500,6 +562,52 @@ static void newton(double *x)
 	load(x, 0);
 }
 
+/*
+ * Source value at t (s). Missing PULSE times default as in SPICE: td 0, tr and tf tstep, pw and per tstop.
+ * pulse(v1 v2 [td [tr [tf [pw [per]]]]]), sin(vo va freq [td [theta]]).
+ */
+static double wave(const Elem *e, double t)
+{
+	const double *p = e->wp;
+	int n = e->nwp;
+
+	if (e->wave == 's') {
+		double td = n > 3 ? p[3] : 0, theta = n > 4 ? p[4] : 0;
+		if (t < td)
+			return p[0];
+		return p[0] + p[1] * exp(-(t - td) * theta) * sin(2 * PI * p[2] * (t - td));
+	}
+	double td = n > 2 ? p[2] : 0, tr = n > 3 ? p[3] : tran.step, tf = n > 4 ? p[4] : tran.step;
+	double pw = n > 5 ? p[5] : tran.stop, per = n > 6 ? p[6] : tran.stop, u = t - td;
+	if (u < 0)
+		return p[0];
+	if (per > 0)
+		u = fmod(u, per);
+	if (u < tr)
+		return p[0] + (p[1] - p[0]) * u / tr;
+	if (u < tr + pw)
+		return p[1];
+	if (u < tr + pw + tf)
+		return p[1] + (p[0] - p[1]) * (u - tr - pw) / tf;
+	return p[0];
+}
+
+/* Record x as the last accepted time point. With h == 0 (the op at t = 0) capacitors carry no current. */
+static void accept(const double *x)
+{
+	for (int k = 0; k < nelems; k++) {
+		Elem *e = &elems[k];
+		double v = volt(x, e->t[0] - 1) - volt(x, e->t[1] - 1);
+		if (e->name[0] == 'c') {
+			e->iprev = h > 0 ? (trap ? 2 : 1) * e->val / h * (v - e->vprev) - (trap ? e->iprev : 0) : 0;
+			e->vprev = v;
+		} else if (e->name[0] == 'l') {
+			e->iprev = x[e->br];
+			e->vprev = v;
+		}
+	}
+}
+
 static const char *sep;   /* "" before a row's first cell, "," after */
 
 static void cell(const char *name, double v, int names)
@@ -512,14 +620,14 @@ static void cell(const char *name, double v, int names)
 	sep = ",";
 }
 
-/* One DC row: the column names when x is NULL, else the values at x. */
-static void dcrow(const double *x)
+/* One DC or transient row, led by column col = v unless col is NULL: names when x is NULL, else values at x. */
+static void dcrow(const char *col, double v, const double *x)
 {
 	char s[NAMELEN + 8];
 
 	sep = "";
-	if (dc.e)
-		cell(dc.e->name, dc.e->val, !x);
+	if (col)
+		cell(col, v, !x);
 	for (int i = 1; i < nnodes; i++) {
 		snprintf(s, sizeof s, "v(%s)", nodes[i]);
 		cell(s, x ? x[i - 1] : 0, !x);
@@ -606,10 +714,31 @@ int main(int argc, char **argv)
 		}
 		return 0;
 	}
+	if (tran.step > 0) {
+		for (int k = 0; k < nelems; k++)
+			if (elems[k].wave)
+				elems[k].val = wave(&elems[k], 0);
+		newton(x);   /* the op at t = 0 is the initial state */
+		accept(x);
+		dcrow("time", 0, NULL);
+		dcrow("time", 0, x);
+		h = tran.step;
+		int npts = (int)floor(tran.stop / tran.step + 1e-9);
+		for (int n = 1; n <= npts; n++) {
+			double t = n * h;   /* not accumulated, so error does not grow along the run */
+			for (int k = 0; k < nelems; k++)
+				if (elems[k].wave)
+					elems[k].val = wave(&elems[k], t);
+			newton(x);   /* starts from the previous time point */
+			accept(x);
+			dcrow("time", t, x);
+		}
+		return 0;
+	}
 	if (!dc.e) {
 		newton(x);
-		dcrow(NULL);
-		dcrow(x);
+		dcrow(NULL, 0, NULL);
+		dcrow(NULL, 0, x);
 		return 0;
 	}
 	if (dc.step == 0)
@@ -618,11 +747,11 @@ int main(int argc, char **argv)
 	int npts = (int)floor((dc.stop - dc.start) / dc.step + 1e-9) + 1;
 	if (npts < 1)
 		die(".dc: step points away from stop");
-	dcrow(NULL);
+	dcrow(dc.e->name, 0, NULL);
 	for (int k = 0; k < npts; k++) {
 		dc.e->val = dc.start + k * dc.step;   /* not accumulated, so error does not grow along the sweep */
 		newton(x);   /* each point starts from the previous point's solution */
-		dcrow(x);
+		dcrow(dc.e->name, dc.e->val, x);
 	}
 	return 0;
 }
