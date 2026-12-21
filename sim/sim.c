@@ -6,7 +6,7 @@
  *                     .ac: op, then one complex solve per frequency around it -> one row each
  *
  * Output is CSV: a header of column names, then one row for .op or one per sweep point.
- * DC columns: [sweep source,] v(node)..., i(branch)..., @m[id], @m[gm], @m[gds]...
+ * DC columns: [sweep source,] v(node)..., i(branch)..., @m[id], @m[gm], @m[gds], @m[cgs], @m[cgd]...
  * AC columns: frequency, vm(node), vp(node)..., im(branch), ip(branch)...
  *             magnitude and phase in radians, named as in ngspice.
  *
@@ -32,11 +32,14 @@
 #define RELTOL 1e-9
 #define ABSTOL 1e-12
 #define PI 3.14159265358979323846   /* M_PI is not in C99 */
+#define EPSOX (3.9 * 8.854214871e-12)   /* F/m, oxide permittivity; ngspice's value of eps0 */
 
 typedef struct {
 	char name[NAMELEN];
 	int pol;                  /* +1 nmos, -1 pmos */
 	double vto, kp, lambda;   /* V, A/V^2, 1/V */
+	double tox;               /* m; 0: no intrinsic gate capacitance */
+	double cgso, cgdo;        /* F/m of width, overlap */
 } Model;
 
 /* The element type is name[0]: 'r', 'c', 'l', 'v', 'i' or 'm'. */
@@ -49,8 +52,10 @@ typedef struct {
 	double w, l;              /* M: metres */
 	char model[NAMELEN];
 	int mod;                  /* index into models */
-	double id, gm, gds;       /* M at the last DC load: current into the declared drain, A/V, A/V */
-	int rev;                  /* M at the last DC load: drain and source act swapped */
+	/* M at the last DC load. id is into the declared drain; cgs, cgd are to the declared source and drain. */
+	double id, gm, gds;       /* A, A/V, A/V */
+	double cgs, cgd;          /* F */
+	int rev;                  /* drain and source act swapped */
 } Elem;
 
 static Elem *elems;
@@ -127,7 +132,7 @@ static int hasbranch(const Elem *e)
 	return e->name[0] == 'v' || e->name[0] == 'l';
 }
 
-/* .model name nmos|pmos [level=1] [vto=] [kp=] [lambda=] */
+/* .model name nmos|pmos [level=1] [vto=] [kp=] [lambda=] [tox=] [cgso=] [cgdo=] */
 static void model(char **tok, int nt)
 {
 	Model m = {.vto = 0, .kp = 2e-5, .lambda = 0};   /* SPICE level 1 defaults */
@@ -151,6 +156,12 @@ static void model(char **tok, int nt)
 			m.kp = v;
 		else if (!strcmp(tok[i], "lambda"))
 			m.lambda = v;
+		else if (!strcmp(tok[i], "tox"))
+			m.tox = v;
+		else if (!strcmp(tok[i], "cgso"))
+			m.cgso = v;
+		else if (!strcmp(tok[i], "cgdo"))
+			m.cgdo = v;
 		else if (strcmp(tok[i], "level") || v != 1)
 			die("%s: unsupported parameter %s", m.name, tok[i]);
 	}
@@ -324,29 +335,36 @@ static double volt(const double *x, int i)
 
 /*
  * Square-law MOSFET (SPICE level 1 without body effect) in the nmos frame with vds >= 0.
- * id flows drain to source. ngspice applies (1 + lambda vds) in both regions; so do we.
+ * Returns id, drain to source, and sets e's gm, gds and intrinsic (Meyer) cgs, cgd.
+ * ngspice applies (1 + lambda vds) in both regions; so do we.
+ * Gate-to-body capacitance is left out: the body is not modelled.
  */
-static void mos(const Model *m, double w, double l, double vgs, double vds,
-                double *id, double *gm, double *gds)
+static double mos(Elem *e, const Model *m, double vgs, double vds)
 {
-	double beta = m->kp * w / l, vov = vgs - m->pol * m->vto, cl = 1 + m->lambda * vds;
+	double beta = m->kp * e->w / e->l, vov = vgs - m->pol * m->vto, cl = 1 + m->lambda * vds;
+	double c = m->tox > 0 ? 2.0 / 3 * EPSOX / m->tox * e->w * e->l : 0;   /* 2/3 Cox W L */
+	double id = 0;
 
-	if (vov <= 0) {
-		*id = *gm = *gds = 0;
-	} else if (vds < vov) {   /* triode */
-		*id = beta * (vov - vds / 2) * vds * cl;
-		*gm = beta * vds * cl;
-		*gds = beta * (vov - vds) * cl + beta * (vov - vds / 2) * vds * m->lambda;
-	} else {                  /* saturation */
-		*id = beta / 2 * vov * vov * cl;
-		*gm = beta * vov * cl;
-		*gds = beta / 2 * vov * vov * m->lambda;
+	e->gm = e->gds = e->cgs = e->cgd = 0;
+	if (vov > 0 && vds < vov) {   /* triode */
+		double d = 2 * vov - vds;
+		id = beta * (vov - vds / 2) * vds * cl;
+		e->gm = beta * vds * cl;
+		e->gds = beta * (vov - vds) * cl + beta * (vov - vds / 2) * vds * m->lambda;
+		e->cgs = c * (1 - (vov - vds) * (vov - vds) / (d * d));
+		e->cgd = c * (1 - vov * vov / (d * d));
+	} else if (vov > 0) {         /* saturation */
+		id = beta / 2 * vov * vov * cl;
+		e->gm = beta * vov * cl;
+		e->gds = beta / 2 * vov * vov * m->lambda;
+		e->cgs = c;
 	}
+	return id;
 }
 
 /*
  * Newton companion of a MOSFET at x: id ~ id0 + gm (vgs - vgs0) + gds (vds - vds0),
- * i.e. the linear part plus a constant current.
+ * i.e. the linear part plus a constant current. Also records the gate capacitances for AC.
  */
 static void mosload(Elem *e, const double *x)
 {
@@ -355,14 +373,20 @@ static void mosload(Elem *e, const double *x)
 	/* Level 1 is symmetric: the source is whichever of d, s is lower in the nmos frame. */
 	e->rev = m->pol * (volt(x, e->t[0] - 1) - volt(x, e->t[2] - 1)) < 0;
 	int d = e->t[e->rev ? 2 : 0] - 1, g = e->t[1] - 1, s = e->t[e->rev ? 0 : 2] - 1;
-	double vgs = volt(x, g) - volt(x, s), vds = volt(x, d) - volt(x, s), id;
-	mos(m, e->w, e->l, m->pol * vgs, m->pol * vds, &id, &e->gm, &e->gds);
-	id *= m->pol;   /* current into d; its derivatives are gm and gds for either polarity */
+	double vgs = volt(x, g) - volt(x, s), vds = volt(x, d) - volt(x, s);
+	double id = m->pol * mos(e, m, m->pol * vgs, m->pol * vds);   /* into d; derivatives gm, gds either polarity */
 	mosstamp(d, g, s, e->gm, e->gds);
 	double ieq = id - e->gm * vgs - e->gds * vds;
 	rhs(d, -ieq);
 	rhs(s, ieq);
 	e->id = e->rev ? -id : id;
+	if (e->rev) {   /* intrinsic caps follow the acting terminals; overlap stays with the declared ones, as in ngspice */
+		double t = e->cgs;
+		e->cgs = e->cgd;
+		e->cgd = t;
+	}
+	e->cgs += m->cgso * e->w;
+	e->cgd += m->cgdo * e->w;
 }
 
 /*
@@ -398,10 +422,14 @@ static void load(const double *x, double w)
 			rhs(q, src);
 			break;
 		case 'm':
-			if (x)
+			if (x) {
 				mosload(e, x);
-			else
-				mosstamp(e->t[e->rev ? 2 : 0] - 1, e->t[1] - 1, e->t[e->rev ? 0 : 2] - 1, e->gm, e->gds);
+			} else {
+				int d = e->t[0] - 1, g = e->t[1] - 1, s = e->t[2] - 1;
+				mosstamp(e->rev ? s : d, g, e->rev ? d : s, e->gm, e->gds);
+				adm(g, s, I * w * e->cgs);
+				adm(g, d, I * w * e->cgd);
+			}
 			break;
 		}
 	}
@@ -513,6 +541,10 @@ static void dcrow(const double *x)
 		cell(s, e->gm, !x);
 		snprintf(s, sizeof s, "@%s[gds]", e->name);
 		cell(s, e->gds, !x);
+		snprintf(s, sizeof s, "@%s[cgs]", e->name);
+		cell(s, e->cgs, !x);
+		snprintf(s, sizeof s, "@%s[cgd]", e->name);
+		cell(s, e->cgd, !x);
 	}
 	putchar('\n');
 }
