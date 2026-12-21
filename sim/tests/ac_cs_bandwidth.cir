@@ -1,0 +1,13 @@
+-3 dB frequency of the common-source stage in common_source.cir, set by its own gate-drain capacitance
+* the gate is driven by an ideal source, so cgs does not matter; cgd = overlap = 1e-14 F (saturated)
+* H = (-gm + j w cgd) / (G + j w cgd), G = 1/10k + gds, with gm and gds from common_source.cir
+* |H|^2 = |H0|^2 / 2 at w^2 = gm^2 G^2 / (cgd^2 (gm^2 - 2 G^2)): f3db = 1801050958.0210486 Hz
+* |H0| = gm / G = 3.1235235703249544, so |H| = 2.2086646977727913 at f3db
+* expect vm(3)@1.80105e9 2.2086646977727913
+VDD 1 0 3
+VG 2 0 dc 1 ac 1
+RD 1 3 10k
+M1 3 2 0 0 n1 W=10u L=1u
+.model n1 nmos vto=0.7 kp=100u lambda=0.02 tox=10n cgso=1n cgdo=1n
+.ac lin 1 1801050958.0210486 1801050958.0210486
+.end

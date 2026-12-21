@@ -1,0 +1,10 @@
+gate input current of a saturated nmos with its drain held by a source: only cgs + cgd load the gate
+* cgs = 2/3 Cox W L + overlap = 3.30209586646e-14, cgd = overlap = 1e-14
+* |i(vg)| = 2 pi f (cgs + cgd) at 1 MHz
+* expect im(vg)@1e6 2.70308655382195e-7
+VDD 1 0 3
+VG 2 0 dc 1 ac 1
+M1 1 2 0 0 n1 W=10u L=1u
+.model n1 nmos vto=0.7 kp=100u lambda=0.02 tox=10n cgso=1n cgdo=1n
+.ac lin 1 1meg 1meg
+.end
