@@ -1,0 +1,14 @@
+Meyer capacitances with drain and source acting swapped, and unequal overlaps
+* the declared drain (0 V) is below the declared source (0.5 V), so the declared drain acts as source
+* acting: vgs = 1.7, vds = 0.5, vov = 1, triode: cgs = 8/9 c, cgd = 5/9 c, c = 2.30209586646e-14
+* intrinsic caps follow the acting terminals; overlap stays with the declared ones (cgso 2n, cgdo 1n, w 10u)
+* declared cgs = 5/9 c + 2e-14, declared cgd = 8/9 c + 1e-14
+* expect @m1[cgs] 3.2789421480333333e-14
+* expect @m1[cgd] 3.0463074368533333e-14
+VD 1 0 0
+VG 2 0 1.7
+VS 3 0 0.5
+M1 1 2 3 0 n1 W=10u L=1u
+.model n1 nmos vto=0.7 kp=100u tox=10n cgso=2n cgdo=1n
+.op
+.end

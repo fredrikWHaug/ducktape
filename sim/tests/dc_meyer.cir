@@ -1,0 +1,18 @@
+Meyer gate capacitances across triode and saturation: vgs = 1.7 V (vov = 1), vds swept
+* c = 2/3 Cox W L = 2/3 (3.9 eps0 / 10n) 10u 1u = 2.30209586646e-14 F; overlap 1n * 10u = 1e-14 F each side
+* triode: cgs = c (1 - (vov - vds)^2 / (2 vov - vds)^2), cgd = c (1 - vov^2 / (2 vov - vds)^2)
+* vds = 0: cgs = cgd = 3/4 c (= Cox W L / 2)
+* vds = 0.5: cgs = 8/9 c, cgd = 5/9 c
+* vds = 2, saturated: cgs = c, cgd = 0; overlap added to all
+* expect @m1[cgs]@0 2.726571899845e-14
+* expect @m1[cgd]@0 2.726571899845e-14
+* expect @m1[cgs]@0.5 3.0463074368533333e-14
+* expect @m1[cgd]@0.5 2.2789421480333333e-14
+* expect @m1[cgs]@2 3.30209586646e-14
+* expect @m1[cgd]@2 1e-14
+VD 1 0 0
+VG 2 0 1.7
+M1 1 2 0 0 n1 W=10u L=1u
+.model n1 nmos vto=0.7 kp=100u tox=10n cgso=1n cgdo=1n
+.dc VD 0 2 0.5
+.end
