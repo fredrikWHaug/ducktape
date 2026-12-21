@@ -1,0 +1,13 @@
+LC tank kicked by a 1 mA current step, trapezoidal: L = 1m, C = 1u, h = 10 us
+* g = w h / 2 = h / (2 sqrt(LC)), theta = 2 atan(g): trapezoidal turns the oscillation into a pure rotation by theta
+* with w = (iL - I0) + j v sqrt(C/L), the first step gives w(1) = -I0/(1 + j g), then w(n) = w(1) e^(-j (n-1) theta)
+* so v(n) = sqrt(L/C) I0 sin((n - 1/2) theta) / sqrt(1 + g^2), iL(n) = I0 - I0 cos((n - 1/2) theta) / sqrt(1 + g^2)
+* expect v(1)@5e-5 0.030838506434368584
+* expect i(l1)@5e-5 8.4316799754205647e-4
+* expect v(1)@2e-4 -0.0052034975918325348
+* expect i(l1)@2e-4 2.6073221998001542e-5
+I1 0 1 PULSE(0 1m 0 1p 1p 1 2)
+L1 1 0 1m
+C1 1 0 1u
+.tran 10u 200u
+.end
