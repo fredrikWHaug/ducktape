@@ -1,0 +1,8 @@
+ac through a node with no dc path: the op needs gmin, the ac solve does not
+* capacitive divider: v(2)/v(1) = C1 / (C1 + C2) = 1u / 4u, at any frequency
+* expect vm(2)@1000 0.25
+V1 1 0 dc 1 ac 1
+C1 1 2 1u
+C2 2 0 3u
+.ac lin 1 1k 1k
+.end

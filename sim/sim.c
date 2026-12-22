@@ -95,6 +95,7 @@ static struct {
 
 static double h;          /* time step of the current .tran solve, s; 0 for DC */
 static int trap = 1;      /* trapezoidal integration, else backward Euler (.options method=trap|be) */
+static double gshunt;     /* S from every node to ground in DC and transient solves; nonzero only when op() needs it */
 
 static void die(const char *fmt, ...)
 {
@@ -447,6 +448,8 @@ static void load(const double *x, double w)
 
 	memset(A, 0, (size_t)N * N * sizeof *A);
 	memset(b, 0, N * sizeof *b);
+	for (int i = 0; x && i < nnodes - 1; i++)
+		stamp(i, i, gshunt);
 	for (int k = 0; k < nelems; k++) {
 		Elem *e = &elems[k];
 		int p = e->t[0] - 1, q = e->t[1] - 1;
@@ -503,17 +506,14 @@ static void load(const double *x, double w)
  */
 static int solve(int n, double complex *A, double complex *b)
 {
-	double amax = 0;
-
-	for (int i = 0; i < n * n; i++)
-		amax = fmax(amax, cabs(A[i]));
 	for (int k = 0; k < n; k++) {
 		int p = k;
 		for (int i = k + 1; i < n; i++)
 			if (cabs(A[i * n + k]) > cabs(A[p * n + k]))
 				p = i;
-		/* A pivot this small relative to the matrix means a floating node or a loop of voltage sources. */
-		if (cabs(A[p * n + k]) <= 1e-12 * amax)
+		/* ngspice's absolute pivot tolerance: below it the matrix is singular. It sits under gmin (1e-12 S),
+		   so a node held only by gmin still solves. */
+		if (cabs(A[p * n + k]) < 1e-13)
 			return -1;
 		if (p != k) {
 			for (int j = k; j < n; j++) {
@@ -540,26 +540,63 @@ static int solve(int n, double complex *A, double complex *b)
 	return 0;
 }
 
-/* Newton iteration from x. On return x is the solution and devices hold their op at x. */
-static void newton(double *x)
+/*
+ * Newton iteration from x. Returns 0 with x the solution and devices holding their op at x,
+ * SINGULAR, or NOCONV after MAXITER iterations; on failure x is left wherever Newton got to.
+ */
+enum { SINGULAR = 1, NOCONV };
+
+static int newton(double *x)
 {
-	for (int it = 0;; it++) {
-		if (it == MAXITER)
-			die("no convergence after %d Newton iterations", MAXITER);
+	for (int it = 0; it < MAXITER; it++) {
 		load(x, 0);
 		if (solve(N, A, b))
-			die("singular matrix: floating node or loop of voltage sources");
+			return SINGULAR;
 		int done = 1;
 		for (int i = 0; i < N; i++) {
 			double v = creal(b[i]);
-			if (fabs(v - x[i]) > RELTOL * fmax(fabs(v), fabs(x[i])) + ABSTOL)
+			if (!(fabs(v - x[i]) <= RELTOL * fmax(fabs(v), fabs(x[i])) + ABSTOL))   /* NaN fails too */
 				done = 0;
 			x[i] = v;
 		}
-		if (done)
-			break;
+		if (done) {
+			load(x, 0);
+			return 0;
+		}
 	}
-	load(x, 0);
+	return NOCONV;
+}
+
+/*
+ * DC solution from x: plain Newton, else gmin stepping. gshunt from every node to ground steps from
+ * 1e-3 S down to 1e-12 S by decades, each solve starting from the last, then is removed for an exact answer.
+ * A node with no DC path is singular without gshunt, so it keeps ngspice's gmin of 1e-12 S.
+ */
+static void op(double *x)
+{
+	static double *x0;   /* the starting point, then the last gmin-stepped solution */
+	int r;
+
+	x0 = realloc(x0, N * sizeof *x0);
+	memcpy(x0, x, N * sizeof *x);
+	gshunt = 0;
+	if (newton(x) == 0)
+		return;
+	memcpy(x, x0, N * sizeof *x);
+	for (int k = 3; k <= 12; k++) {
+		gshunt = pow(10, -k);
+		if ((r = newton(x)))
+			die(r == SINGULAR ? "singular matrix: loop of voltage sources or inductors"
+			                  : "no dc convergence, even with gmin stepping");
+	}
+	memcpy(x0, x, N * sizeof *x);
+	gshunt = 0;
+	if (newton(x) == 0)
+		return;
+	fputs("sim: warning: a node has no dc path; 1e-12 S to ground holds it\n", stderr);
+	memcpy(x, x0, N * sizeof *x);
+	gshunt = 1e-12;
+	newton(x);   /* converged from here a moment ago; this restores the devices' op */
 }
 
 /*
@@ -699,7 +736,7 @@ int main(int argc, char **argv)
 	double *x = calloc(N, sizeof *x);   /* Newton starts from all zeros */
 
 	if (ac.type) {
-		newton(x);   /* the operating point the small-signal circuit is linearised around */
+		op(x);   /* the operating point the small-signal circuit is linearised around */
 		int npts = ac.n;
 		if (ac.type == 'd')   /* the small margin keeps fstop as the last point despite rounding */
 			npts = (int)floor(log10(ac.fstop / ac.fstart) * ac.n + 1e-9) + 1;
@@ -718,7 +755,7 @@ int main(int argc, char **argv)
 		for (int k = 0; k < nelems; k++)
 			if (elems[k].wave)
 				elems[k].val = wave(&elems[k], 0);
-		newton(x);   /* the op at t = 0 is the initial state */
+		op(x);   /* the op at t = 0 is the initial state; any gshunt it needed stays for the run */
 		accept(x);
 		dcrow("time", 0, NULL);
 		dcrow("time", 0, x);
@@ -729,14 +766,15 @@ int main(int argc, char **argv)
 			for (int k = 0; k < nelems; k++)
 				if (elems[k].wave)
 					elems[k].val = wave(&elems[k], t);
-			newton(x);   /* starts from the previous time point */
+			if (newton(x))   /* starts from the previous time point */
+				die("no convergence at t = %g s", t);
 			accept(x);
 			dcrow("time", t, x);
 		}
 		return 0;
 	}
 	if (!dc.e) {
-		newton(x);
+		op(x);
 		dcrow(NULL, 0, NULL);
 		dcrow(NULL, 0, x);
 		return 0;
@@ -750,7 +788,7 @@ int main(int argc, char **argv)
 	dcrow(dc.e->name, 0, NULL);
 	for (int k = 0; k < npts; k++) {
 		dc.e->val = dc.start + k * dc.step;   /* not accumulated, so error does not grow along the sweep */
-		newton(x);   /* each point starts from the previous point's solution */
+		op(x);   /* each point starts from the previous point's solution */
 		dcrow(dc.e->name, dc.e->val, x);
 	}
 	return 0;

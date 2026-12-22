@@ -1,0 +1,16 @@
+two stacked nmos sharing a gate: plain Newton fails, gmin stepping converges to the exact answer
+* from the zero start both transistors are off, so the middle node has no conductance and the matrix is singular
+* exact solution, beta = 1 mA/V^2, vov = 0.8: M2 triode, M1 saturated, same current:
+* (0.8 - m)^2 / 2 = (0.8 - m/2) m, so m^2 - 1.6 m + 0.32 = 0, m = 0.8 - sqrt(0.32)
+* id = beta/2 (0.8 - m)^2 = 0.5m * 0.32 = 1.6e-4, v(3) = 3 - 10k id = 1.4
+* expect v(4) 0.23431457505076198
+* expect v(3) 1.4
+* expect i(vdd) -1.6e-4
+VDD 1 0 3
+VG 2 0 1.5
+R1 1 3 10k
+M1 3 2 4 0 n1 W=10u L=1u
+M2 4 2 0 0 n1 W=10u L=1u
+.model n1 nmos vto=0.7 kp=100u
+.op
+.end
