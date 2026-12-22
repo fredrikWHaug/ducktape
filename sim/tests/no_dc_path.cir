@@ -1,0 +1,8 @@
+a node between two capacitors has no dc path: gmin (1e-12 S to ground) holds it at 0 V
+* expect v(1) 1
+* expect v(2) 0
+V1 1 0 1
+C1 1 2 1u
+C2 2 0 3u
+.op
+.end
