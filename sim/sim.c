@@ -53,7 +53,9 @@ typedef struct {
 	char wave;                /* V, I: 'p' pulse, 's' sin, or 0 */
 	double wp[7];             /* V, I: waveform parameters as written */
 	int nwp;
-	double vprev, iprev;      /* C, L: voltage across and current p -> q at the last accepted time point */
+	/* Voltage across and current p -> q at the last accepted time point.
+	   C, L: [0]. M: [0] the gate-source and [1] the gate-drain capacitance, gate side as p. */
+	double vprev[2], iprev[2];
 	int br;                   /* V, L: index of the branch-current unknown */
 	double w, l;              /* M: metres */
 	char model[NAMELEN];
@@ -408,8 +410,28 @@ static double mos(Elem *e, const Model *m, double vgs, double vds)
 }
 
 /*
+ * Current through capacitor c (F) at voltage v over one transient step, from its last accepted state;
+ * 0 at the op (h == 0). Backward Euler i = c/h (v - vprev); trapezoidal i = 2c/h (v - vprev) - iprev.
+ */
+static double capcur(double c, double v, double vprev, double iprev)
+{
+	return h > 0 ? (trap ? 2 : 1) * c / h * (v - vprev) - (trap ? iprev : 0) : 0;
+}
+
+/* That capacitor from unknown i to j as a companion: conductance (trap ? 2 : 1) c/h plus its current at v = 0. */
+static void capstamp(int i, int j, double c, double vprev, double iprev)
+{
+	double ieq = capcur(c, 0, vprev, iprev);
+
+	adm(i, j, (trap ? 2 : 1) * c / h);
+	rhs(i, -ieq);
+	rhs(j, ieq);
+}
+
+/*
  * Newton companion of a MOSFET at x: id ~ id0 + gm (vgs - vgs0) + gds (vds - vds0),
- * i.e. the linear part plus a constant current. Also records the gate capacitances for AC.
+ * i.e. the linear part plus a constant current. Also records the gate capacitances at x;
+ * in transient they become companions too, with the capacitance of the present iterate.
  */
 static void mosload(Elem *e, const double *x)
 {
@@ -432,6 +454,10 @@ static void mosload(Elem *e, const double *x)
 	}
 	e->cgs += m->cgso * e->w;
 	e->cgd += m->cgdo * e->w;
+	if (h > 0) {
+		capstamp(g, e->t[2] - 1, e->cgs, e->vprev[0], e->iprev[0]);
+		capstamp(g, e->t[0] - 1, e->cgd, e->vprev[1], e->iprev[1]);
+	}
 }
 
 /*
@@ -439,13 +465,10 @@ static void mosload(Elem *e, const double *x)
  * x != NULL, h == 0: DC, linearised at x for Newton. w is 0, so capacitors are open and inductors short.
  * x != NULL, h > 0: one transient step of size h; C and L are companions built from their last accepted state.
  * x == NULL: AC small-signal at w (rad/s) around the op held in the MOSFETs; sources give only their phasors.
- * The companions: backward Euler i = C/h (v - vprev), v = L/h (i - iprev);
- * trapezoidal i = 2C/h (v - vprev) - iprev, v = 2L/h (i - iprev) - vprev.
+ * The inductor companion: backward Euler v = L/h (i - iprev); trapezoidal v = 2L/h (i - iprev) - vprev.
  */
 static void load(const double *x, double w)
 {
-	double k2 = trap ? 2 : 1;
-
 	memset(A, 0, (size_t)N * N * sizeof *A);
 	memset(b, 0, N * sizeof *b);
 	for (int i = 0; x && i < nnodes - 1; i++)
@@ -459,21 +482,17 @@ static void load(const double *x, double w)
 			adm(p, q, 1 / e->val);
 			break;
 		case 'c':
-			if (x && h > 0) {   /* i = geq v + ieq */
-				double geq = k2 * e->val / h, ieq = -geq * e->vprev - (trap ? e->iprev : 0);
-				adm(p, q, geq);
-				rhs(p, -ieq);
-				rhs(q, ieq);
-			} else {
+			if (x && h > 0)
+				capstamp(p, q, e->val, e->vprev[0], e->iprev[0]);
+			else
 				adm(p, q, I * w * e->val);
-			}
 			break;
 		case 'l':   /* vp - vq - z i = rhs, z = jwL, or the companion's resistance */
 			branch(p, q, e->br);
 			if (x && h > 0) {
-				double r = k2 * e->val / h;
+				double r = (trap ? 2 : 1) * e->val / h;
 				stamp(e->br, e->br, -r);
-				b[e->br] = -r * e->iprev - (trap ? e->vprev : 0);
+				b[e->br] = -r * e->iprev[0] - (trap ? e->vprev[0] : 0);
 			} else {
 				stamp(e->br, e->br, -I * w * e->val);
 			}
@@ -636,11 +655,18 @@ static void accept(const double *x)
 		Elem *e = &elems[k];
 		double v = volt(x, e->t[0] - 1) - volt(x, e->t[1] - 1);
 		if (e->name[0] == 'c') {
-			e->iprev = h > 0 ? (trap ? 2 : 1) * e->val / h * (v - e->vprev) - (trap ? e->iprev : 0) : 0;
-			e->vprev = v;
+			e->iprev[0] = capcur(e->val, v, e->vprev[0], e->iprev[0]);
+			e->vprev[0] = v;
 		} else if (e->name[0] == 'l') {
-			e->iprev = x[e->br];
-			e->vprev = v;
+			e->iprev[0] = x[e->br];
+			e->vprev[0] = v;
+		} else if (e->name[0] == 'm') {
+			double cap[2] = {e->cgs, e->cgd};
+			for (int j = 0; j < 2; j++) {   /* gate to the declared source, then to the declared drain */
+				double vc = volt(x, e->t[1] - 1) - volt(x, e->t[j ? 0 : 2] - 1);
+				e->iprev[j] = capcur(cap[j], vc, e->vprev[j], e->iprev[j]);
+				e->vprev[j] = vc;
+			}
 		}
 	}
 }
