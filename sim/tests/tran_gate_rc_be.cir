@@ -1,0 +1,12 @@
+the circuit of tran_gate_rc.cir under backward Euler
+* v(n) = 1 + 0.1 (1 - (1 + h/RC)^-n), RC = 10k * 4.30209586646e-14 F, h = 50 ps
+* expect v(3)@2.5e-10 1.0422906357441498
+* expect v(3)@5e-10 1.0666962927718560
+VDD 1 0 3
+VG 2 0 PULSE(1 1.1 0 1p 1p 1 2)
+RG 2 3 10k
+M1 1 3 0 0 n1 W=10u L=1u
+.model n1 nmos vto=0.7 kp=100u tox=10n cgso=1n cgdo=1n
+.options method=be
+.tran 50p 0.5n
+.end
