@@ -1,0 +1,14 @@
+a step straight into capacitors: with adaptive steps the first step after the edge is backward Euler, so no ringing
+* with fixed trapezoidal steps the source current flips between +1.5 A and -1.5 A forever
+* after the edge v(2) = C1 / (C1 + C2) = 0.25 and no current flows; roundoff leaves about 1e-10 A
+* tol 1e-6 1e-8
+* expect v(2)@1e-6 0.25
+* expect i(v1)@1e-6 0
+* expect i(v1)@2e-6 0
+* expect i(v1)@3e-6 0
+V1 1 0 PULSE(0 1 0 1p 1p 1 2)
+C1 1 2 1u
+C2 2 0 3u
+.options step=adaptive
+.tran 1u 4u
+.end

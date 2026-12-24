@@ -4,7 +4,8 @@
  * netlist -> parse -> op by Newton: [stamp circuit linearised at x -> solve -> x]* -> CSV row
  *                     .dc: one op per sweep point, starting from the previous one -> one row each
  *                     .ac: op, then one complex solve per frequency around it -> one row each
- *                     .tran: op at t = 0, then one Newton solve per fixed time step -> one row each
+ *                     .tran: op at t = 0, then one Newton solve per time step (adaptive, or fixed by option)
+ *                            -> one row every tstep
  *
  * Output is CSV: a header of column names, then one row for .op or one per sweep point.
  * DC and transient columns: [sweep source or time,] v(node)..., i(branch)...,
@@ -34,6 +35,9 @@
 #define RELTOL 1e-9
 #define ABSTOL 1e-12
 #define PI 3.14159265358979323846   /* M_PI is not in C99 */
+/* Adaptive .tran: local truncation error allowed per step, relative plus absolute (V or A). */
+#define LTERTOL 1e-6
+#define LTEATOL 1e-9
 #define EPSOX (3.9 * 8.854214871e-12)   /* F/m, oxide permittivity; ngspice's value of eps0 */
 
 typedef struct {
@@ -96,7 +100,9 @@ static struct {
 } tran;
 
 static double h;          /* time step of the current .tran solve, s; 0 for DC */
-static int trap = 1;      /* trapezoidal integration, else backward Euler (.options method=trap|be) */
+static int trapopt = 1;   /* .options method=trap|be */
+static int trap = 1;      /* the present step is trapezoidal, else backward Euler */
+static int adaptive = 1;  /* .options step=adaptive|fixed; adaptive by default, as in ngspice */
 static double gshunt;     /* S from every node to ground in DC and transient solves; nonzero only when op() needs it */
 
 static void die(const char *fmt, ...)
@@ -306,10 +312,11 @@ static void parse(FILE *f)
 				die(".tran: bad tstep or tstop");
 		} else if (!strcmp(tok[0], ".options") || !strcmp(tok[0], ".option")) {
 			for (int i = 1; i < nt; i += 2) {
-				if (i + 1 < nt && !strcmp(tok[i], "method") && !strcmp(tok[i + 1], "trap"))
-					trap = 1;
-				else if (i + 1 < nt && !strcmp(tok[i], "method") && !strcmp(tok[i + 1], "be"))
-					trap = 0;
+				const char *v = i + 1 < nt ? tok[i + 1] : "";
+				if (!strcmp(tok[i], "method") && (!strcmp(v, "trap") || !strcmp(v, "be")))
+					trapopt = v[0] == 't';
+				else if (!strcmp(tok[i], "step") && (!strcmp(v, "fixed") || !strcmp(v, "adaptive")))
+					adaptive = v[0] == 'a';
 				else
 					die("unsupported option %s", tok[i]);
 			}
@@ -619,9 +626,22 @@ static void op(double *x)
 }
 
 /*
- * Source value at t (s). Missing PULSE times default as in SPICE: td 0, tr and tf tstep, pw and per tstop.
- * pulse(v1 v2 [td [tr [tf [pw [per]]]]]), sin(vo va freq [td [theta]]).
+ * PULSE times (s): pulse(v1 v2 [td [tr [tf [pw [per]]]]]).
+ * Missing ones default as in SPICE: td 0, tr and tf tstep, pw and per tstop.
  */
+static void pulsetimes(const Elem *e, double *td, double *tr, double *tf, double *pw, double *per)
+{
+	const double *p = e->wp;
+	int n = e->nwp;
+
+	*td = n > 2 ? p[2] : 0;
+	*tr = n > 3 ? p[3] : tran.step;
+	*tf = n > 4 ? p[4] : tran.step;
+	*pw = n > 5 ? p[5] : tran.stop;
+	*per = n > 6 ? p[6] : tran.stop;
+}
+
+/* Source value at t (s). sin(vo va freq [td [theta]]); PULSE as in pulsetimes(). */
 static double wave(const Elem *e, double t)
 {
 	const double *p = e->wp;
@@ -633,8 +653,9 @@ static double wave(const Elem *e, double t)
 			return p[0];
 		return p[0] + p[1] * exp(-(t - td) * theta) * sin(2 * PI * p[2] * (t - td));
 	}
-	double td = n > 2 ? p[2] : 0, tr = n > 3 ? p[3] : tran.step, tf = n > 4 ? p[4] : tran.step;
-	double pw = n > 5 ? p[5] : tran.stop, per = n > 6 ? p[6] : tran.stop, u = t - td;
+	double td, tr, tf, pw, per;
+	pulsetimes(e, &td, &tr, &tf, &pw, &per);
+	double u = t - td;
 	if (u < 0)
 		return p[0];
 	if (per > 0)
@@ -646,6 +667,38 @@ static double wave(const Elem *e, double t)
 	if (u < tr + pw + tf)
 		return p[1] + (p[0] - p[1]) * (u - tr - pw) / tf;
 	return p[0];
+}
+
+/* The first source corner after t (s), or tstop. Slopes change abruptly there, so steps land on it. */
+static double nextbreak(double t)
+{
+	double tb = tran.stop, eps = 1e-9 * tran.step;
+
+	for (int k = 0; k < nelems; k++) {
+		const Elem *e = &elems[k];
+		if (e->wave == 's' && e->nwp > 3 && e->wp[3] > t + eps)
+			tb = fmin(tb, e->wp[3]);
+		if (e->wave != 'p')
+			continue;
+		double td, tr, tf, pw, per;
+		pulsetimes(e, &td, &tr, &tf, &pw, &per);
+		double corner[4] = {0, tr, tr + pw, tr + pw + tf};
+		double k0 = per > 0 && t > td ? floor((t - td) / per) : 0;
+		for (double c = k0; c <= k0 + 1; c++)   /* this period and the next */
+			for (int j = 0; j < 4; j++) {
+				double tc = td + c * (per > 0 ? per : 0) + corner[j];
+				if (tc > t + eps)
+					tb = fmin(tb, tc);
+			}
+	}
+	return tb;
+}
+
+static void sources(double t)
+{
+	for (int k = 0; k < nelems; k++)
+		if (elems[k].wave)
+			elems[k].val = wave(&elems[k], t);
 }
 
 /* Record x as the last accepted time point. With h == 0 (the op at t = 0) capacitors carry no current. */
@@ -669,6 +722,134 @@ static void accept(const double *x)
 			}
 		}
 	}
+}
+
+static double *hx[3], ht[3];   /* the last accepted solutions and their times, newest first */
+static int nhist;              /* how many of them belong to the present smooth stretch (none cross a corner) */
+
+/*
+ * The j-th stored quantity of e at solution x: a capacitor's voltage, an inductor's current, a MOSFET's
+ * gate-source (j = 0) and gate-drain (j = 1) voltage. These are what integration approximates, and unlike
+ * source currents they cannot jump.
+ */
+static double state(const Elem *e, int j, const double *x)
+{
+	if (e->name[0] == 'l')
+		return x[e->br];
+	if (e->name[0] == 'm')
+		return volt(x, e->t[1] - 1) - volt(x, e->t[j ? 0 : 2] - 1);
+	return volt(x, e->t[0] - 1) - volt(x, e->t[1] - 1);
+}
+
+/*
+ * Largest ratio, over all stored quantities, of the local truncation error of a step of size h ending at
+ * (tn, x) to its allowed size. Derivatives come from divided differences over x and the history:
+ * trapezoidal error h^3/12 q''' with q''' ~ 6 dd3; backward Euler h^2/2 q'' with q'' ~ 2 dd2.
+ */
+static double lte(const double *x, double tn)
+{
+	int n = trap ? 4 : 3;   /* points needed: order + 2 */
+	double r = 0;
+
+	for (int k = 0; k < nelems; k++) {
+		const Elem *e = &elems[k];
+		int ns = e->name[0] == 'm' ? 2 : e->name[0] == 'c' || e->name[0] == 'l';
+		for (int s = 0; s < ns; s++) {
+			double pt[4] = {tn, ht[0], ht[1], ht[2]}, q[4];
+			q[0] = state(e, s, x);
+			for (int j = 1; j < n; j++)
+				q[j] = state(e, s, hx[j - 1]);
+			double q1 = fmax(fabs(q[0]), fabs(q[1]));
+			for (int d = 1; d < n; d++)
+				for (int j = 0; j < n - d; j++)
+					q[j] = (q[j] - q[j + 1]) / (pt[j] - pt[j + d]);
+			double err = trap ? h * h * h / 2 * fabs(q[0]) : h * h * fabs(q[0]);
+			r = fmax(r, err / (LTERTOL * q1 + LTEATOL));
+		}
+	}
+	return r;
+}
+
+static void remember(const double *x, double t)
+{
+	double *oldest = hx[2];
+
+	hx[2] = hx[1], ht[2] = ht[1];
+	hx[1] = hx[0], ht[1] = ht[0];
+	hx[0] = oldest, ht[0] = t;
+	memcpy(hx[0], x, N * sizeof *x);
+	nhist = nhist < 3 ? nhist + 1 : 3;
+}
+
+static void dcrow(const char *col, double v, const double *x);
+
+/*
+ * .tran: the op at t = 0, then steps to tstop with one CSV row every tstep.
+ * Fixed: every step is tstep. Adaptive: steps shrink or grow (at most 2x, at most to the next target) to keep the
+ * local truncation error within tolerance; rejected steps are retried smaller. Steps land on every output time
+ * and every source corner. After a corner the history restarts and the first step is backward Euler, which
+ * stops trapezoidal ringing on abrupt edges.
+ */
+static void transient(double *x)
+{
+	int nout = (int)floor(tran.stop / tran.step + 1e-9);
+
+	trap = trapopt;
+	sources(0);
+	op(x);   /* the initial state; any gshunt it needed stays for the run */
+	accept(x);
+	dcrow("time", 0, NULL);
+	dcrow("time", 0, x);
+	if (!adaptive) {
+		h = tran.step;
+		for (int n = 1; n <= nout; n++) {
+			double t = n * h;   /* not accumulated, so error does not grow along the run */
+			sources(t);
+			if (newton(x))   /* starts from the previous time point */
+				die("no convergence at t = %g s", t);
+			accept(x);
+			dcrow("time", t, x);
+		}
+		return;
+	}
+
+	double *xa = malloc(N * sizeof *xa), t = 0, hn = tran.step / 100, tb = nextbreak(0);
+	for (int j = 0; j < 3; j++)
+		hx[j] = malloc(N * sizeof *hx[j]);
+	memcpy(xa, x, N * sizeof *x);
+	nhist = 0;
+	remember(x, 0);
+	for (int iout = 1; iout <= nout;) {
+		double tout = iout * tran.step, target = fmin(tout, tb);
+		int land = target - t < 1.01 * hn;   /* also avoids leaving a sliver before the target */
+		double tn = land ? target : t + hn;
+		h = tn - t;
+		trap = nhist < 2 ? 0 : trapopt;   /* the first step after a corner is backward Euler */
+		memcpy(x, xa, N * sizeof *x);
+		sources(tn);
+		double r = newton(x) ? HUGE_VAL : nhist >= (trap ? 3 : 2) ? lte(x, tn) : 0;
+		if (r > 1) {   /* Newton failed or the error is too large: retry smaller */
+			hn = h * (isinf(r) ? 0.125 : fmax(0.1, 0.9 * pow(r, trap ? -1.0 / 3 : -0.5)));
+			if (hn < 1e-9 * tran.step)
+				die("time step too small at t = %g s", t);
+			continue;
+		}
+		accept(x);
+		memcpy(xa, x, N * sizeof *x);
+		t = tn;
+		remember(x, t);
+		hn = h * (r > 0 ? fmin(2, 0.9 * pow(r, trap ? -1.0 / 3 : -0.5)) : 2);
+		hn = fmin(hn, tran.step);
+		if (land && target == tout)
+			dcrow("time", t, x), iout++;
+		if (land && target == tb) {
+			nhist = 0;
+			remember(x, t);
+			hn = fmin(hn, tran.step / 100);
+			tb = nextbreak(t);
+		}
+	}
+	trap = trapopt;
 }
 
 static const char *sep;   /* "" before a row's first cell, "," after */
@@ -778,25 +959,7 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	if (tran.step > 0) {
-		for (int k = 0; k < nelems; k++)
-			if (elems[k].wave)
-				elems[k].val = wave(&elems[k], 0);
-		op(x);   /* the op at t = 0 is the initial state; any gshunt it needed stays for the run */
-		accept(x);
-		dcrow("time", 0, NULL);
-		dcrow("time", 0, x);
-		h = tran.step;
-		int npts = (int)floor(tran.stop / tran.step + 1e-9);
-		for (int n = 1; n <= npts; n++) {
-			double t = n * h;   /* not accumulated, so error does not grow along the run */
-			for (int k = 0; k < nelems; k++)
-				if (elems[k].wave)
-					elems[k].val = wave(&elems[k], t);
-			if (newton(x))   /* starts from the previous time point */
-				die("no convergence at t = %g s", t);
-			accept(x);
-			dcrow("time", t, x);
-		}
+		transient(x);
 		return 0;
 	}
 	if (!dc.e) {

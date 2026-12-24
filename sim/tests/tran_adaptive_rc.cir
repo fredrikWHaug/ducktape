@@ -1,0 +1,11 @@
+RC step response with adaptive steps against the exact exponential: R = 1k, C = 1u, RC = 1 ms
+* v(t) = 1 - e^(-t/RC); the 1 ps rise shifts this by about 5e-10, far inside the tolerance
+* tol 1e-4
+* expect v(2)@5e-4 0.39346934028736658
+* expect v(2)@1e-3 0.63212055882855768
+V1 1 0 PULSE(0 1 0 1p 1p 1 2)
+R1 1 2 1k
+C1 2 0 1u
+.options step=adaptive
+.tran 0.1m 1m
+.end
