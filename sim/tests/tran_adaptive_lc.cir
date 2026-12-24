@@ -1,0 +1,13 @@
+LC tank kicked by a 1 mA current step, adaptive steps, against the exact solution: L = 1m, C = 1u
+* w = 1/sqrt(LC): v(t) = I0 sqrt(L/C) sin(w t), iL(t) = I0 (1 - cos(w t))
+* points away from zero crossings, where a relative tolerance means something
+* tol 1e-4
+* expect v(1)@5e-5 0.031621085314069518
+* expect i(l1)@1e-4 0.0019997860728793259
+* expect v(1)@1.5e-4 -0.031607556098601860
+I1 0 1 PULSE(0 1m 0 1p 1p 1 2)
+L1 1 0 1m
+C1 1 0 1u
+.options step=adaptive
+.tran 10u 200u
+.end

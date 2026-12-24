@@ -7,5 +7,6 @@ V1 1 0 PULSE(0 1 0 1p 1p 1 2)
 R1 1 2 1k
 C1 2 0 1u
 .options method=be
+.options step=fixed
 .tran 0.1m 1m
 .end

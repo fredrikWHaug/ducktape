@@ -9,5 +9,6 @@ LC tank kicked by a 1 mA current step, trapezoidal: L = 1m, C = 1u, h = 10 us
 I1 0 1 PULSE(0 1m 0 1p 1p 1 2)
 L1 1 0 1m
 C1 1 0 1u
+.options step=fixed
 .tran 10u 200u
 .end
