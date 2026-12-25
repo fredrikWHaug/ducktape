@@ -1,0 +1,7 @@
+.include: the divider's resistors come from a file with a capitalised name, which includes a file beside it
+* expect v(2) 5
+* expect i(v1) -0.005
+V1 1 0 10
+.include include/Divider.inc
+.op
+.end

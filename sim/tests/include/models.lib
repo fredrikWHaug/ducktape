@@ -1,0 +1,8 @@
+* two corners of one nmos; only the selected section may be read
+.lib tt
+.model n1 nmos vto=0.7 kp=100u lambda=0.02
+.endl tt
+
+.lib ss
+.include ss_model.inc
+.endl ss

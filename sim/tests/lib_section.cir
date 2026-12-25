@@ -1,0 +1,11 @@
+.lib picks the ss section of a library file; the tt section's model of the same name must not be read
+* ss: vto = 0.8, vov = 0.2, saturated: 20u (1 + 0.02 v) = (3 - v)/10k, so v = 2.8e-4 / 1.004e-4
+* reading tt by mistake would give common_source.cir's 2.527
+* expect v(3) 2.7888446215139442
+VDD 1 0 3
+VG 2 0 1
+RD 1 3 10k
+M1 3 2 0 0 n1 W=10u L=1u
+.lib "include/models.lib" ss
+.op
+.end
