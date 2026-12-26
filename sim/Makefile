@@ -1,7 +1,9 @@
 CFLAGS = -std=c99 -Wall -Wextra -pedantic -O2
 LDLIBS = -lm
+SRC = main.c netlist.c solve.c mos1.c analysis.c
 
-sim: sim.c
+sim: $(SRC) sim.h
+	$(CC) $(CFLAGS) -o $@ $(SRC) $(LDLIBS)
 
 test: sim
 	./tests/run.sh
