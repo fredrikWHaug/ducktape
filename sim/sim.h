@@ -100,5 +100,10 @@ void rundc(double *x);
 void runac(double *x);
 void runtran(double *x);
 
+/* expr.c: parameters and expressions. */
+double number(const char *s, char **end);
+double eval(const char *s);
+void setparam(const char *name, double v);
+
 /* main.c */
 void die(const char *fmt, ...);

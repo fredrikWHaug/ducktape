@@ -37,24 +37,34 @@ static int node(const char *s)
 	return nnodes++;
 }
 
-/* SPICE number with optional scale suffix: 1k, 4.7u, 2meg. Trailing letters are ignored (10kohm). */
+static char *copy(const char *s)
+{
+	return strcpy(malloc(strlen(s) + 1), s);
+}
+
+static int braced(const char *s)
+{
+	size_t n = strlen(s);
+
+	return n >= 2 && ((s[0] == '{' && s[n - 1] == '}') || (s[0] == '\'' && s[n - 1] == '\''));
+}
+
+/* A value: a SPICE number (1k, 4.7u, 2meg; trailing letters ignored, 10kohm), or an expression in {} or ''. */
 static double value(const char *s)
 {
 	char *e;
-	double v = strtod(s, &e);
+	double v;
 
+	if (braced(s)) {
+		e = copy(s + 1);
+		e[strlen(e) - 1] = 0;
+		v = eval(e);
+		free(e);
+		return v;
+	}
+	v = number(s, &e);
 	if (e == s)
 		die("bad number '%s'", s);
-	switch (*e) {
-	case 't': return v * 1e12;
-	case 'g': return v * 1e9;
-	case 'k': return v * 1e3;
-	case 'm': return v * (strncmp(e, "meg", 3) ? 1e-3 : 1e6);
-	case 'u': return v * 1e-6;
-	case 'n': return v * 1e-9;
-	case 'p': return v * 1e-12;
-	case 'f': return v * 1e-15;
-	}
 	return v;
 }
 
@@ -62,8 +72,8 @@ static int isnum(const char *s)
 {
 	char *e;
 
-	strtod(s, &e);
-	return e != s;
+	number(s, &e);
+	return e != s || braced(s);
 }
 
 int hasbranch(const Elem *e)
@@ -239,11 +249,6 @@ static char *getln(FILE *f)
 	return s;
 }
 
-static char *copy(const char *s)
-{
-	return strcpy(malloc(strlen(s) + 1), s);
-}
-
 static int readfile(FILE *f, const char *name, const char *section, int depth);
 
 /* Read file p, named relative to the directory of the file from unless absolute; quotes around p are dropped. */
@@ -269,6 +274,60 @@ static void include(const char *from, char *p, const char *section, int depth)
 	free(path);
 }
 
+/* The next '=' in s outside {}, '' and parentheses, or NULL. */
+static char *nexteq(char *s)
+{
+	int depth = 0, quote = 0;
+
+	for (; *s; s++) {
+		if (*s == '\'')
+			quote = !quote;
+		else if (!quote && (*s == '(' || *s == '{'))
+			depth++;
+		else if (!quote && (*s == ')' || *s == '}'))
+			depth--;
+		else if (!quote && !depth && *s == '=')
+			return s;
+	}
+	return NULL;
+}
+
+/*
+ * .param a = expr [b = expr ...], given what follows ".param". Each name is the word before an '=' outside {},
+ * '' and parentheses; its expression runs to the next name, and may be bare or in {} or ''.
+ */
+static void params(char *s, const char *file)
+{
+	char *eq = nexteq(s);
+
+	if (!eq)
+		die("%s: .param without '='", file);
+	while (eq) {
+		char *ne = eq, *nb, *next = nexteq(eq + 1), *end, *x = eq + 1;
+		while (ne > s && isspace((unsigned char)ne[-1]))
+			ne--;
+		for (nb = ne; nb > s && !isspace((unsigned char)nb[-1]); nb--)
+			;
+		if (nb == ne)
+			die("%s: .param: no name before '='", file);
+		end = next ? next : x + strlen(x);
+		while (next && end > x && isspace((unsigned char)end[-1]))   /* back over the next name */
+			end--;
+		while (next && end > x && !isspace((unsigned char)end[-1]))
+			end--;
+		char save = *end;
+		*ne = 0;
+		*end = 0;
+		x += strspn(x, " \t");
+		for (char *t = x + strlen(x); t > x && isspace((unsigned char)t[-1]);)
+			*--t = 0;
+		setparam(nb, braced(x) ? value(x) : eval(x));
+		*end = save;
+		s = end;
+		eq = next;
+	}
+}
+
 /*
  * One logical line of the file named name. *active says whether statements here are read: outside a .lib
  * section block when section is NULL, inside the block named section otherwise.
@@ -278,11 +337,35 @@ static int logical(char *line, const char *name, const char *section, int *activ
 {
 	char *tok[MAXTOK];
 	int nt = 0;
+	char *w = line + strspn(line, " \t");
 
-	for (char *s = strtok(line, " \t\r=()"); s; s = strtok(NULL, " \t\r=()")) {
+	for (char *c = w; *c && !isspace((unsigned char)*c); c++)   /* the keyword; tok[0] would be lowered anyway */
+		*c = tolower((unsigned char)*c);
+	if (!strncmp(w, ".param", 6) && (w[6] == 0 || isspace((unsigned char)w[6]))) {
+		if (*active) {   /* names and expressions only, no file names: all of it is case-insensitive */
+			for (char *c = w; *c; c++)
+				*c = tolower((unsigned char)*c);
+			params(w + 6, name);
+		}
+		return 0;
+	}
+	/* Fields are separated by blanks, '=' and parentheses; an expression in {} or '' stays one field. */
+	for (char *s = line; *(s += strspn(s, " \t\r=()"));) {
 		if (nt == MAXTOK)
 			die("%s: a line has more than %d fields", name, MAXTOK);
 		tok[nt++] = s;
+		if (*s == '{' || *s == '\'') {
+			char *close = strchr(s + 1, *s == '{' ? '}' : '\'');
+			if (!close)
+				die("%s: unclosed %c", name, *s);
+			s = close + 1;
+			if (*s && !strchr(" \t\r=()", *s))
+				die("%s: text runs on after an expression", name);
+		} else {
+			s += strcspn(s, " \t\r=()");
+		}
+		if (*s)
+			*s++ = 0;
 	}
 	if (nt == 0)
 		return 0;
