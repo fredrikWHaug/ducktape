@@ -1,0 +1,9 @@
+* a corner the way SKY130 writes one: parameters, then a model card that uses them
+.lib ss
+.param vto_mult = {8/7}
++ wl = 1u
+.param rd = 10k
+.model n1 nmos
++ vto = {0.7 * vto_mult}
++ kp = 100u lambda = 0.02
+.endl ss

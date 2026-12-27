@@ -1,0 +1,39 @@
+.param and {expressions}: each source's value is an expression with a hand-computed answer
+* v(1) = 2 + 3*4 = 14: * before +
+* v(2) = -2^2 = -4: ^ before unary minus
+* v(3) = 2^3^2 = 2^9 = 512: ^ is right-associative; 2**3**2 the same
+* v(4) = 8/2/2 = 2: / is left-associative
+* v(5) = pow(a,3) - sqrt(16) + abs(-1.5) = 8 - 4 + 1.5 = 5.5 with a = 2
+* v(6) = max(1, min(exp(0), 2)) * log(exp(2)) = 1 * 2 = 2: log is natural
+* v(7) = 10u * 1e3 = 0.01: scale suffixes inside expressions
+* v(8) = r2 / (r1 + r2) = 3k / 4k = 0.75: chained parameters, several on one line, bare and braced
+* v(9) = 'a * 4' = 8: quotes work like braces
+* v(10) = y = x + 1 = 2: a .param continued on a '+' line
+* expect v(1) 14
+* expect v(2) -4
+* expect v(3) 512
+* expect v(4) 2
+* expect v(5) 5.5
+* expect v(6) 2
+* expect v(7) 0.01
+* expect v(8) 0.75
+* expect v(9) 8
+* expect v(10) 2
+* expect v(11) 512
+.param a = 2
+.param r1 = 1k r2 = {r1 * 3} half = r2 / (r1 + r2)
+.PARAM x = 1
++ y = {x + 1}
+V1 1 0 {2 + 3*4}
+V2 2 0 {-2^2}
+V3 3 0 {2^3^2}
+V4 4 0 {8/2/2}
+V5 5 0 {pow(a,3) - sqrt(16) + abs(-1.5)}
+V6 6 0 {max(1, min(exp(0), 2)) * log(exp(2))}
+V7 7 0 {10u * 1e3}
+V8 8 0 {half}
+V9 9 0 'a * 4'
+V10 10 0 dc {y}
+V11 11 0 {2**3**2}
+.op
+.end
