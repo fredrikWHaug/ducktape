@@ -15,11 +15,12 @@
 #include <string.h>
 #include "sim.h"
 
+/* Innermost scope last: params[base ..] belong to the subcircuit instance being expanded, if any. */
 static struct {
 	char *name;
 	double v;
 } *params;
-static int nparams;
+static int nparams, base;
 
 static const char *p, *whole;   /* the parse position, and the expression for messages */
 
@@ -46,16 +47,34 @@ double number(const char *s, char **end)
 	return v * k;
 }
 
+/* Define name in the innermost scope. Within one scope a later definition wins, as when a corner overrides a
+   default; in an inner scope it shadows the outer one until popscope(). */
 void setparam(const char *name, double v)
 {
-	for (int i = 0; i < nparams; i++)
+	for (int i = base; i < nparams; i++)
 		if (!strcmp(params[i].name, name)) {
-			params[i].v = v;   /* a later definition wins, as when a corner overrides a default */
+			params[i].v = v;
 			return;
 		}
 	params = realloc(params, (nparams + 1) * sizeof *params);
 	params[nparams].name = strcpy(malloc(strlen(name) + 1), name);
 	params[nparams++].v = v;
+}
+
+/* Open a scope; pass the result to popscope() to close it and drop everything defined in it. */
+int pushscope(void)
+{
+	int outer = base;
+
+	base = nparams;
+	return outer;
+}
+
+void popscope(int outer)
+{
+	while (nparams > base)
+		free(params[--nparams].name);
+	base = outer;
 }
 
 static void fail(const char *why)
@@ -129,7 +148,7 @@ static double atom(void)
 		p++;
 		return call(b, n);
 	}
-	for (int i = 0; i < nparams; i++)
+	for (int i = nparams - 1; i >= 0; i--)   /* innermost first */
 		if ((int)strlen(params[i].name) == n && !strncmp(params[i].name, b, n))
 			return params[i].v;
 	fail("unknown parameter");

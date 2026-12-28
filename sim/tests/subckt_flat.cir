@@ -1,0 +1,24 @@
+the circuit of subckt.cir written out by hand, with the names expansion gives: same answers
+* expect v(d1) 2.5272547076313181
+* expect v(x1.mid) 2.7636273538156591
+* expect v(x1.in) 1
+* expect v(x1.xb.t) 2
+* expect v(d2) 2.0628683693516699
+* expect v(x2.mid) 2.5314341846758350
+* expect @m.x2.m1[id] 4.6856581532416503e-5
+VDD vdd 0 3
+.model n1 nmos vto=0.7 kp=100u lambda=0.02
+R.x1.xb.r1a vdd x1.xb.t 1k
+R.x1.xb.r1b x1.xb.t x1.in 1k
+R.x1.xb.r2 x1.in 0 1k
+R.x1.ra vdd x1.mid 5k
+R.x1.rb x1.mid d1 5k
+M.x1.m1 d1 x1.in 0 0 n1 W=10u L=1u
+R.x2.xb.r1a vdd x2.xb.t 1k
+R.x2.xb.r1b x2.xb.t x2.in 1k
+R.x2.xb.r2 x2.in 0 1k
+R.x2.ra vdd x2.mid 10k
+R.x2.rb x2.mid d2 10k
+M.x2.m1 d2 x2.in 0 0 n1 W=10u L=1u
+.op
+.end
