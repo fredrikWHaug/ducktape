@@ -1,0 +1,35 @@
+nested subcircuits with per-instance parameters; subckt_flat.cir is the same circuit written out by hand
+* cs: a common-source stage whose load rd is split in two (a .param inside the body), biased by a nested bias
+* bias: vdd -> 1k*ratio/2 -> t -> 1k*ratio/2 -> out -> 1k -> ground, so out = 3/(1 + ratio) = 1 V at ratio 2
+* x1 takes every default (rd 10k): the common_source.cir answer. x2 sets rd = 20k:
+* 45u (1 + 0.02 v) = (3 - v)/20k, so v = 1.05e-4 / 5.09e-5
+* the global ratio = 5 is shadowed by the subcircuit's own ratio, which is 2 by default
+* the definitions come after their use
+* expect v(d1) 2.5272547076313181
+* expect v(x1.mid) 2.7636273538156591
+* expect v(x1.in) 1
+* expect v(x1.xb.t) 2
+* expect v(d2) 2.0628683693516699
+* expect v(x2.mid) 2.5314341846758350
+* expect @m.x2.m1[id] 4.6856581532416503e-5
+.param ratio = 5
+VDD vdd 0 3
+X1 d1 vdd cs
+X2 d2 vdd cs rd = {2 * 10k}
+.model n1 nmos vto=0.7 kp=100u lambda=0.02
+
+.subckt cs out vdd params: rd = 10k ratio = 2
+.param half = {rd / 2}
+Xb in vdd bias ratio={ratio}
+RA vdd mid {half}
+RB mid out {half}
+M1 out in 0 0 n1 W=10u L=1u
+.ends cs
+
+.SUBCKT bias out vdd ratio=1
+R1a vdd t {ratio * 500}
+R1b t out {ratio * 500}
+R2 out 0 1k
+.ends
+.op
+.end

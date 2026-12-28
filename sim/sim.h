@@ -10,7 +10,7 @@
 #include <complex.h>
 #include <stdio.h>
 
-#define NAMELEN 64
+#define NAMELEN 128   /* names of nodes, elements and models; nested subcircuits make them long */
 #define PI 3.14159265358979323846   /* M_PI is not in C99 */
 
 typedef struct {
@@ -104,6 +104,8 @@ void runtran(double *x);
 double number(const char *s, char **end);
 double eval(const char *s);
 void setparam(const char *name, double v);
+int pushscope(void);
+void popscope(int outer);
 
 /* main.c */
 void die(const char *fmt, ...);
