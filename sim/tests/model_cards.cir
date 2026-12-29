@@ -1,0 +1,20 @@
+model cards of any kind are read and kept; only devices that use them must be simulable
+* a BSIM4 (level 54) card with parameters the square-law device does not know, cut from a SKY130 card's
+* layout, plus diode, resistor and bipolar cards: none is used, so none is an error
+* the circuit uses a level-1 card: the common_source.cir answer
+* expect v(3) 2.5272547076313181
+.model nbsim nmos
++ lmin = 1.5e-07 lmax = 1.8e-07 wmin = 1.0e-06 wmax = 1.26e-6
++ level = 54.0
++ version = 4.5
++ toxe = 4.148e-9 vth0 = 0.49 u0 = 0.025
+.model dpw d is = 1e-14 n = 1.02
+.model rpoly r rsh = 48.2 tc1r = 8.9e-4
+.model qnpn npn bf = 100 is = 1e-16
+VDD 1 0 3
+VG 2 0 1
+RD 1 3 10k
+M1 3 2 0 0 n1 W=10u L=1u
+.model n1 nmos level = 1 vto=0.7 kp=100u lambda=0.02
+.op
+.end

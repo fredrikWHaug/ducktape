@@ -15,7 +15,13 @@
 
 typedef struct {
 	char name[NAMELEN];
-	int pol;                  /* +1 nmos, -1 pmos */
+	char type[16];            /* as written: nmos, pmos, d, npn, r, ... */
+	double level;             /* 1 unless the card says otherwise */
+	char **pname;             /* every parameter of the card, in order, for the devices that read them */
+	double *pval;
+	int np;
+	int pol;                  /* +1 nmos, -1 pmos, 0 not a mosfet */
+	/* level 1 */
 	double vto, kp, lambda;   /* V, A/V^2, 1/V */
 	double tox;               /* m; 0: no intrinsic gate capacitance */
 	double cgso, cgdo;        /* F/m of width, overlap */

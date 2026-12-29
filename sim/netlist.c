@@ -142,38 +142,48 @@ int hasbranch(const Elem *e)
 	return e->name[0] == 'v' || e->name[0] == 'l';
 }
 
-/* .model name nmos|pmos [level=1] [vto=] [kp=] [lambda=] [tox=] [cgso=] [cgdo=] */
+/*
+ * .model name type [p = value ...]. Every parameter is kept. A level-1 nmos or pmos is the square-law device, and
+ * may only use that device's parameters; any other card (BSIM4, diodes, ...) waits for its device, and a device
+ * using it is an error until then.
+ */
 static void model(char **tok, int nt)
 {
-	Model m = {.vto = 0, .kp = 2e-5, .lambda = 0};   /* SPICE level 1 defaults */
+	Model m = {.level = 1, .vto = 0, .kp = 2e-5, .lambda = 0};   /* SPICE level 1 defaults */
 
 	if (nt < 3)
 		die(".model: too few fields");
 	snprintf(m.name, NAMELEN, "%s", tok[1]);
-	if (!strcmp(tok[2], "nmos"))
-		m.pol = 1;
-	else if (!strcmp(tok[2], "pmos"))
-		m.pol = -1;
-	else
-		die("%s: unsupported model type %s", m.name, tok[2]);
+	snprintf(m.type, sizeof m.type, "%s", tok[2]);
+	m.pol = !strcmp(m.type, "nmos") ? 1 : !strcmp(m.type, "pmos") ? -1 : 0;
+	m.pname = malloc((nt / 2) * sizeof *m.pname);
+	m.pval = malloc((nt / 2) * sizeof *m.pval);
 	for (int i = 3; i < nt; i += 2) {
 		if (i + 1 == nt)
 			die("%s: %s has no value", m.name, tok[i]);
-		double v = value(tok[i + 1]);
-		if (!strcmp(tok[i], "vto"))
+		m.pname[m.np] = copy(tok[i]);
+		m.pval[m.np] = value(tok[i + 1]);
+		if (!strcmp(tok[i], "level"))
+			m.level = m.pval[m.np];
+		m.np++;
+	}
+	for (int i = 0; m.pol && m.level == 1 && i < m.np; i++) {
+		const char *p = m.pname[i];
+		double v = m.pval[i];
+		if (!strcmp(p, "vto"))
 			m.vto = v;
-		else if (!strcmp(tok[i], "kp"))
+		else if (!strcmp(p, "kp"))
 			m.kp = v;
-		else if (!strcmp(tok[i], "lambda"))
+		else if (!strcmp(p, "lambda"))
 			m.lambda = v;
-		else if (!strcmp(tok[i], "tox"))
+		else if (!strcmp(p, "tox"))
 			m.tox = v;
-		else if (!strcmp(tok[i], "cgso"))
+		else if (!strcmp(p, "cgso"))
 			m.cgso = v;
-		else if (!strcmp(tok[i], "cgdo"))
+		else if (!strcmp(p, "cgdo"))
 			m.cgdo = v;
-		else if (strcmp(tok[i], "level") || v != 1)
-			die("%s: unsupported parameter %s", m.name, tok[i]);
+		else if (strcmp(p, "level"))
+			die("%s: unsupported level-1 parameter %s", m.name, p);
 	}
 	models = realloc(models, (nmodels + 1) * sizeof *models);
 	models[nmodels++] = m;
@@ -692,6 +702,11 @@ void parse(FILE *f, const char *name)
 			;
 		if (e->mod == nmodels)
 			die("%s: no model %s", e->name, e->model);
+		const Model *m = &models[e->mod];
+		if (!m->pol)
+			die("%s: model %s is a %s, not a mosfet", e->name, m->name, m->type);
+		if (m->level != 1)
+			die("%s: model %s is level %g; only level 1 simulates so far", e->name, m->name, m->level);
 	}
 	if (dc.src[0] && !dc.e)
 		die(".dc: no voltage or current source %s", dc.src);
