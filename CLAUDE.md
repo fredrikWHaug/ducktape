@@ -68,7 +68,10 @@ Tolerances and the exact test circuit are fixed before 1c starts.
 ## Environment
 - macOS, Apple clang, make.
 - ngspice: not installed yet.
-- SKY130 PDK: not installed yet. Record its path and pinned version here once installed.
+- SKY130 PDK: `~/.ciel/sky130A`, open_pdks version `354ca965b3ea7bc881dc849e27f00d1e1d7a2376` (2026-12-11), library `sky130_fd_pr` only.
+  - Installed with `ciel` from a virtual environment: `~/.venvs/ciel/bin/ciel enable --pdk-family sky130 -l sky130_fd_pr <version>`.
+  - ngspice model library: `~/.ciel/sky130A/libs.tech/ngspice/sky130.lib.spice` (sections `tt`, `ss`, `ff`, `sf`, `fs`, ...).
+  - CI has no PDK; tests use small netlists that copy SKY130's constructs.
 
 ## The chip
 Target is the Intan RHD2164. Datasheets:
