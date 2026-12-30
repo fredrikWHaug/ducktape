@@ -103,14 +103,18 @@ static int node(const char *s)
 	return nnodes++;
 }
 
+/* An expression in {}, '' or "", the three ways SPICE netlists write one. */
 static int braced(const char *s)
 {
 	size_t n = strlen(s);
 
-	return n >= 2 && ((s[0] == '{' && s[n - 1] == '}') || (s[0] == '\'' && s[n - 1] == '\''));
+	return n >= 2 && ((s[0] == '{' && s[n - 1] == '}') || ((s[0] == '\'' || s[0] == '"') && s[n - 1] == s[0]));
 }
 
-/* A value: a SPICE number (1k, 4.7u, 2meg; trailing letters ignored, 10kohm), or an expression in {} or ''. */
+/*
+ * A value: a SPICE number (1k, 4.7u, 2meg; trailing letters ignored, 10kohm), an expression in {}, '' or "",
+ * or a bare expression such as a parameter name (tc1r=tc1rsgpu, as SKY130 writes model cards).
+ */
 static double value(const char *s)
 {
 	char *e;
@@ -124,9 +128,7 @@ static double value(const char *s)
 		return v;
 	}
 	v = number(s, &e);
-	if (e == s)
-		die("bad number '%s'", s);
-	return v;
+	return e == s || *e ? eval(s) : v;   /* not wholly a number: 2*rsn is an expression, not 2 */
 }
 
 static int isnum(const char *s)
@@ -594,13 +596,13 @@ static int logical(char *line, const char *name, const char *section, int *activ
 		}
 		return 0;
 	}
-	/* Fields are separated by blanks, '=' and parentheses; an expression in {} or '' stays one field. */
+	/* Fields are separated by blanks, '=' and parentheses; an expression in {}, '' or "" stays one field. */
 	for (char *s = line; *(s += strspn(s, " \t\r=()"));) {
 		if (nt == MAXTOK)
 			die("%s: a line has more than %d fields", name, MAXTOK);
 		tok[nt++] = s;
-		if (*s == '{' || *s == '\'') {
-			char *close = strchr(s + 1, *s == '{' ? '}' : '\'');
+		if (*s == '{' || *s == '\'' || *s == '"') {
+			char *close = strchr(s + 1, *s == '{' ? '}' : *s);
 			if (!close)
 				die("%s: unclosed %c", name, *s);
 			s = close + 1;
@@ -657,6 +659,7 @@ static int readfile(FILE *f, const char *name, const char *section, int depth)
 	int active = !section, stop = 0;
 
 	while (!stop && (p = getln(f))) {
+		p[strcspn(p, ";")] = 0;   /* ';' starts a comment anywhere in a line, as in ngspice */
 		p += strspn(p, " \t");
 		if (*p == '*' || *p == 0 || *p == '\r')
 			continue;

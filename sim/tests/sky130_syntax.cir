@@ -1,0 +1,20 @@
+three ways SKY130 writes things: inline ; comments, "..." expressions, bare parameter values
+* v(2): divider of R1 = rsn (a bare parameter, 2k) and R2 = "rsn / 2" (1k): 3 * 1k / 3k = 1
+* v(3) = dw = {"-tol_nfom/2-nfom_dw/2"} = -(0.02/2 + 0.04/2) = -0.03, as in sky130_fd_pr__model__r+c.model.spice
+* v(4) = 2*rsn, bare and starting with a digit, so an expression, not the number 2: 4000
+* the ; comments would break every line they end if they were read
+* expect v(2) 1
+* expect v(3) -0.03
+* expect v(4) 4000
+.param tol_nfom = 0.02 nfom_dw = 0.04   ; the widths' tolerances
+.param rsn = 2k ; a comment right after a value
++ dw = {"-tol_nfom/2-nfom_dw/2"}
+; a line that is only a comment
+V1 1 0 dc 3 ; all devices
+R1 1 2 rsn
+R2 2 0 "rsn / 2"
+V3 3 0 {dw}
+V4 4 0 2*rsn
+.model rgen r tc1r=rsn dw = {"-tol_nfom/2-nfom_dw/2"} tnom=30
+.op
+.end
