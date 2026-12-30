@@ -5,7 +5,7 @@
  * term  = unary {('*' | '/') unary}
  * unary = ('-' | '+') unary | power
  * power = atom [('^' | '**') unary]          so -2^2 = -4 and 2^3^2 = 2^9
- * atom  = number | name | name '(' expr {',' expr} ')' | '(' expr ')'
+ * atom  = number | name | name '(' expr {',' expr} ')' | '(' expr ')' | '"' expr '"'
  *
  * Names are parameters defined earlier, or the functions sqrt exp log abs min max pow. log is natural, as in ngspice.
  */
@@ -121,12 +121,12 @@ static double call(const char *b, int n)
 static double atom(void)
 {
 	skip();
-	if (*p == '(') {
-		p++;
+	if (*p == '(' || *p == '"') {   /* SKY130 writes {"-tol_nfom/2-nfom_dw/2"}: quotes group like parentheses */
+		char close = *p++ == '(' ? ')' : '"';
 		double v = expr();
 		skip();
-		if (*p++ != ')')
-			fail("expected ')'");
+		if (*p++ != close)
+			fail(close == ')' ? "expected ')'" : "expected '\"'");
 		return v;
 	}
 	if (isdigit((unsigned char)*p) || *p == '.') {
