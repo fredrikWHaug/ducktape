@@ -1,0 +1,25 @@
+The functions SKY130's model files call, each against a hand-computed value
+* v(1) = agauss(1.5, 0.1, 3) = 1.5: the nominal; no Monte Carlo yet
+* v(2) = 1 + mc_mm_switch*AGAUSS(0,1.0,1)*0.01 = 1: the form SKY130 uses, in capitals
+* v(3) = pwr(-8, 1/3) = -2: sign(x) |x|^y, defined where pow is not
+* v(4) = pwr(4, 0.5) = 2
+* v(5) = tanh(log(2)) = (2 - 1/2) / (2 + 1/2) = 0.6
+* v(6) = cosh(log(2)) = (2 + 1/2) / 2 = 1.25
+* v(7) = floor(2.7) + floor(-2.5) = 2 - 3 = -1
+* expect v(1) 1.5
+* expect v(2) 1
+* expect v(3) -2
+* expect v(4) 2
+* expect v(5) 0.6
+* expect v(6) 1.25
+* expect v(7) -1
+.param mc_mm_switch = 0
+V1 1 0 {agauss(1.5, 0.1, 3)}
+V2 2 0 {1 + mc_mm_switch*AGAUSS(0,1.0,1)*0.01}
+V3 3 0 {pwr(-8, 1/3)}
+V4 4 0 {pwr(4, 0.5)}
+V5 5 0 {tanh(log(2))}
+V6 6 0 {cosh(log(2))}
+V7 7 0 {floor(2.7) + floor(-2.5)}
+.op
+.end
