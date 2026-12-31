@@ -7,7 +7,8 @@
  * power = atom [('^' | '**') unary]          so -2^2 = -4 and 2^3^2 = 2^9
  * atom  = number | name | name '(' expr {',' expr} ')' | '(' expr ')' | '"' expr '"'
  *
- * Names are parameters defined earlier, or the functions sqrt exp log abs min max pow. log is natural, as in ngspice.
+ * Names are parameters defined earlier, or the functions sqrt exp log abs tanh cosh floor, min max pow pwr, agauss.
+ * log is natural, as in ngspice.
  */
 #include <ctype.h>
 #include <math.h>
@@ -93,11 +94,11 @@ static double unary(void);
 /* name(args) for the n-character name at b, with the parenthesis already passed. */
 static double call(const char *b, int n)
 {
-	double a[2];
+	double a[3];
 	int na = 0;
 
 	do {
-		if (na == 2)
+		if (na == 3)
 			fail("too many arguments");
 		a[na++] = expr();
 		skip();
@@ -111,9 +112,15 @@ static double call(const char *b, int n)
 	if (na == 1 && !strcmp(f, "exp")) return exp(a[0]);
 	if (na == 1 && !strcmp(f, "log")) return log(a[0]);
 	if (na == 1 && !strcmp(f, "abs")) return fabs(a[0]);
+	if (na == 1 && !strcmp(f, "tanh")) return tanh(a[0]);
+	if (na == 1 && !strcmp(f, "cosh")) return cosh(a[0]);
+	if (na == 1 && !strcmp(f, "floor")) return floor(a[0]);
 	if (na == 2 && !strcmp(f, "min")) return fmin(a[0], a[1]);
 	if (na == 2 && !strcmp(f, "max")) return fmax(a[0], a[1]);
 	if (na == 2 && !strcmp(f, "pow")) return pow(a[0], a[1]);
+	if (na == 2 && !strcmp(f, "pwr")) return copysign(pow(fabs(a[0]), a[1]), a[0]);
+	/* agauss(nominal, variation, sigmas) is a Monte Carlo draw; until Monte Carlo exists it is the nominal. */
+	if (na == 3 && !strcmp(f, "agauss")) return a[0];
 	fail("unknown function, or wrong number of arguments");
 	return 0;
 }
