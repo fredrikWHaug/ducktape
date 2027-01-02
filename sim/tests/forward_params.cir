@@ -1,0 +1,28 @@
+values that use parameters defined further down, as SKY130's corners do (.model mcp1f ... cox = {cp1f})
+* v(2) = vsup * rb / (ra + rb) = 6 * 3k / 4k = 4.5, where vsup = 2 * unit, unit = rb / 1k = 3 and ra = rb / 3:
+*   a chain of parameters, each defined below the one using it
+* @m1[id] = kp/2 * W/L * (vg - vto)^2 * (1 + lambda vd) = 50u * 10 * 1 * 1.06 = 5.3e-4: a model card above its parameters
+* v(4) = 1 * rload / (1k + rload) = 2/3 with rload = 2k: a subcircuit default that uses a parameter defined below
+* expect v(2) 4.5
+* expect @m1[id] 5.3e-4
+* expect v(4) 0.66666666666666667
+.model n1 nmos vto = {vt} kp = {kp0} lambda = lam
+.subckt load a b r = {rload}
+R1 a b {r}
+.ends
+V1 1 0 {vsup}
+R1 1 2 {ra}
+R2 2 0 {rb}
+VD d 0 3
+VG g 0 2
+M1 d g 0 0 n1 W=10u L=1u
+V3 3 0 1
+R3 3 4 1k
+X1 4 0 load
+.param vsup = {2 * unit}
+.param unit = {rb / 1k}
+.param rb = 3k ra = {rb / 3}
+.param vt = 1 kp0 = 100u lam = 0.02
+.param rload = 2k
+.op
+.end

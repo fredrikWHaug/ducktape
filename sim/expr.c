@@ -7,7 +7,7 @@
  * power = atom [('^' | '**') unary]          so -2^2 = -4 and 2^3^2 = 2^9
  * atom  = number | name | name '(' expr {',' expr} ')' | '(' expr ')' | '"' expr '"'
  *
- * Names are parameters defined earlier, or the functions sqrt exp log abs tanh cosh floor, min max pow pwr, agauss.
+ * Names are parameters, defined anywhere in the netlist, or the functions sqrt exp log abs tanh cosh floor, min max pow pwr, agauss.
  * log is natural, as in ngspice.
  */
 #include <ctype.h>
@@ -16,10 +16,15 @@
 #include <string.h>
 #include "sim.h"
 
-/* Innermost scope last: params[base ..] belong to the subcircuit instance being expanded, if any. */
+/*
+ * Innermost scope last: params[base ..] belong to the subcircuit instance being expanded, if any. A parameter
+ * defined by defparam() keeps its expression until first used, so it may use parameters defined after it.
+ * scope is the base of the scope it was defined in; it sees only parameters whose scope is at most that.
+ */
 static struct {
-	char *name;
+	char *name, *expr;   /* expr is NULL once v holds the value */
 	double v;
+	int scope, busy;     /* busy while expr is being evaluated: meeting it again is a cycle */
 } *params;
 static int nparams, base;
 
@@ -48,18 +53,37 @@ double number(const char *s, char **end)
 	return v * k;
 }
 
-/* Define name in the innermost scope. Within one scope a later definition wins, as when a corner overrides a
-   default; in an inner scope it shadows the outer one until popscope(). */
-void setparam(const char *name, double v)
+/* The slot for name in the innermost scope, emptied. Within one scope a later definition wins, as when a corner
+   overrides a default; in an inner scope it shadows the outer one until popscope(). */
+static int slot(const char *name)
 {
 	for (int i = base; i < nparams; i++)
 		if (!strcmp(params[i].name, name)) {
-			params[i].v = v;
-			return;
+			free(params[i].expr);
+			params[i].expr = NULL;
+			return i;
 		}
 	params = realloc(params, (nparams + 1) * sizeof *params);
 	params[nparams].name = strcpy(malloc(strlen(name) + 1), name);
-	params[nparams++].v = v;
+	params[nparams].expr = NULL;
+	params[nparams].scope = base;
+	params[nparams].busy = 0;
+	return nparams++;
+}
+
+void setparam(const char *name, double v)
+{
+	int i = slot(name);   /* before indexing: slot() may move params */
+
+	params[i].v = v;
+}
+
+/* name = expression s, evaluated when first used. */
+void defparam(const char *name, const char *s)
+{
+	int i = slot(name);
+
+	params[i].expr = strcpy(malloc(strlen(s) + 1), s);
 }
 
 /* Open a scope; pass the result to popscope() to close it and drop everything defined in it. */
@@ -73,8 +97,11 @@ int pushscope(void)
 
 void popscope(int outer)
 {
-	while (nparams > base)
-		free(params[--nparams].name);
+	while (nparams > base) {
+		nparams--;
+		free(params[nparams].name);
+		free(params[nparams].expr);
+	}
 	base = outer;
 }
 
@@ -90,6 +117,24 @@ static void skip(void)
 
 static double expr(void);
 static double unary(void);
+
+static double paramv(int i)
+{
+	if (params[i].busy)
+		die("parameter %s is defined in terms of itself", params[i].name);
+	if (params[i].expr) {   /* evaluated where it was defined: in its own scope, not the one using it */
+		const char *sp = p, *sw = whole;
+		int sb = base;
+		params[i].busy = 1;
+		base = params[i].scope;
+		params[i].v = eval(params[i].expr);
+		base = sb, p = sp, whole = sw;
+		params[i].busy = 0;
+		free(params[i].expr);
+		params[i].expr = NULL;
+	}
+	return params[i].v;
+}
 
 /* name(args) for the n-character name at b, with the parenthesis already passed. */
 static double call(const char *b, int n)
@@ -156,9 +201,9 @@ static double atom(void)
 		return call(b, n);
 	}
 	for (int i = nparams - 1; i >= 0; i--)   /* innermost first */
-		if ((int)strlen(params[i].name) == n && !strncmp(params[i].name, b, n))
-			return params[i].v;
-	fail("unknown parameter");
+		if (params[i].scope <= base && (int)strlen(params[i].name) == n && !strncmp(params[i].name, b, n))
+			return paramv(i);
+	die("expression '%s': unknown parameter %.*s", whole, n, b);
 	return 0;
 }
 
