@@ -4,7 +4,10 @@
  * file -> physical lines -> '+' lines joined -> logical line -> tokens
  *      -> .include f / .lib f section: that file, read the same way
  *      -> .subckt ... .ends: kept as lines; X instances expand them once everything is read
- *      -> anything else: one statement
+ *      -> .param: kept as expressions, evaluated when first used
+ *      -> anything else: kept as tokens; read as statements, then X lines, once everything is read
+ *
+ * Nothing is evaluated while files are read, so a value may use a parameter defined further down.
  */
 #include <ctype.h>
 #include <stdlib.h>
@@ -42,6 +45,11 @@ static int nsubckts;
 static Subckt *defining;   /* the .subckt being read, until its .ends */
 static char **pending;     /* top-level X lines, expanded once the whole netlist is read */
 static int npending;
+static struct {            /* top-level statements, read once the whole netlist is read */
+	char **tok;
+	int nt;
+} *later;
+static int nlater;
 
 /* The instance being expanded: its path (x1, or x1.x2 when nested), and the outer node each port connects to. */
 static struct Ctx {
@@ -410,6 +418,15 @@ static double paramval(const char *x)
 	return braced(x) ? value(x) : eval(x);
 }
 
+/* name = x, an assignment's expression, to be evaluated when first used. */
+static void def(const char *name, const char *x)
+{
+	char *e = braced(x) ? copyn(x + 1, strlen(x) - 2) : copy(x);
+
+	defparam(name, e);
+	free(e);
+}
+
 /* .param a = expr [b = expr ...], given what follows ".param". */
 static void params(char *s, const char *file)
 {
@@ -419,7 +436,7 @@ static void params(char *s, const char *file)
 	if (n == 0)
 		die("%s: .param without '='", file);
 	for (int i = 0; i < n; i++)
-		setparam(name[i], paramval(expr[i]));
+		def(name[i], expr[i]);
 	freev(name, n);
 	freev(expr, n);
 }
@@ -485,8 +502,8 @@ static int logical(char *line, const char *name, const char *section, int *activ
 
 /*
  * x name nodes... sub [p = expr ...]: expand subcircuit sub here. Its ports take the instance's nodes. Its
- * parameters take the instance's values, evaluated out here, or else their defaults, evaluated in order inside;
- * they live in a scope of their own, together with any .param in the body.
+ * parameters take the instance's values, evaluated out here, or else their defaults, evaluated inside; they
+ * live in a scope of their own, together with any .param in the body.
  */
 static void instance(char *line, const char *file, int depth)
 {
@@ -525,7 +542,10 @@ static void instance(char *line, const char *file, int depth)
 		int j = np - 1;
 		while (j >= 0 && strcmp(pname[j], s->pname[i]))
 			j--;
-		setparam(s->pname[i], j >= 0 ? v[j] : paramval(s->pexpr[i]));
+		if (j >= 0)
+			setparam(s->pname[i], v[j]);
+		else
+			def(s->pname[i], s->pexpr[i]);
 	}
 	struct Ctx c = {path, s, actual, ctx};
 	ctx = &c;
@@ -642,8 +662,14 @@ static int logical(char *line, const char *name, const char *section, int *activ
 		if (nt != (inc ? 2 : 3))
 			die("%s: expected %s", name, inc ? ".include file" : ".lib file section");
 		include(name, tok[1], lib ? tok[2] : NULL, depth);
-	} else {
+	} else if (ctx) {
 		statement(tok, nt);
+	} else {
+		later = realloc(later, (nlater + 1) * sizeof *later);
+		later[nlater].tok = malloc(nt * sizeof *later[nlater].tok);
+		for (int i = 0; i < nt; i++)
+			later[nlater].tok[i] = copy(tok[i]);
+		later[nlater++].nt = nt;
 	}
 	return 0;
 }
@@ -691,6 +717,10 @@ void parse(FILE *f, const char *name)
 	readfile(f, name, NULL, 0);
 	if (defining)
 		die("%s: .subckt %s has no .ends", name, defining->name);
+	for (int i = 0; i < nlater; i++) {
+		statement(later[i].tok, later[i].nt);
+		freev(later[i].tok, later[i].nt);
+	}
 	for (int i = 0; i < npending; i++)
 		instance(pending[i], name, 0);
 	if (!!dc.src[0] + !!ac.type + (tran.step > 0) > 1)

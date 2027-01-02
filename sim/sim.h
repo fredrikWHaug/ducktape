@@ -110,6 +110,7 @@ void runtran(double *x);
 double number(const char *s, char **end);
 double eval(const char *s);
 void setparam(const char *name, double v);
+void defparam(const char *name, const char *s);
 int pushscope(void);
 void popscope(int outer);
 

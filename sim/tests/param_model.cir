@@ -1,6 +1,5 @@
 parameters from a library section set a model card and the element values, the way SKY130 corners do
 * vto = 0.7 * 8/7 = 0.8, W = 10 * wl = 10u, L = wl = 1u, RD = 10k: the circuit of lib_section.cir
-* parameters are evaluated where they are defined, so the .lib line comes before their use
 * expect v(3) 2.7888446215139442
 .lib include/params.lib ss
 VDD 1 0 3
